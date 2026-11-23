@@ -1,0 +1,4 @@
+target/
+logs/
+data/pgn/*
+.DS_Store
