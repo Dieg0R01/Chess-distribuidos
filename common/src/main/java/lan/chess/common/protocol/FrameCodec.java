@@ -17,6 +17,7 @@ public final class FrameCodec {
     public static final int VERSION = 1;
     public static final int MAX_BODY_LENGTH = 1024;
     public static final int HEADER_LENGTH = 6;
+
     public void write(DataOutput out, Frame frame) throws IOException {
         byte[] body = frame.body().getBytes(StandardCharsets.UTF_8);
         if (body.length > MAX_BODY_LENGTH) {
@@ -26,5 +27,45 @@ public final class FrameCodec {
         out.writeByte(frame.orderCode());
         out.writeInt(body.length);
         out.write(body);
+    }
+
+    public Frame read(DataInput in) throws IOException, FrameReadException {
+        int version = readHeaderByte(in);
+        int orderCode;
+        int length;
+        try {
+            orderCode = in.readUnsignedByte();
+            length = in.readInt();
+        } catch (EOFException e) {
+            throw new FrameReadException.Truncated("header", e);
+        }
+        if (length < 0) {
+            throw new FrameReadException.NegativeLength(length);
+        }
+        if (length > MAX_BODY_LENGTH) {
+            throw new FrameReadException.LengthTooLarge(length);
+        }
+        byte[] body = new byte[length];
+        try {
+            in.readFully(body);
+        } catch (EOFException e) {
+            throw new FrameReadException.Truncated("body", e);
+        }
+        return new Frame(version, orderCode, decodeStrict(body));
+    }
+
+    private static int readHeaderByte(DataInput in) throws IOException {
+        return in.readUnsignedByte();
+    }
+
+    private static String decodeStrict(byte[] body) throws FrameReadException.InvalidUtf8 {
+        CharsetDecoder decoder = StandardCharsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT);
+        try {
+            return decoder.decode(ByteBuffer.wrap(body)).toString();
+        } catch (CharacterCodingException e) {
+            throw new FrameReadException.InvalidUtf8(e);
+        }
     }
 }
