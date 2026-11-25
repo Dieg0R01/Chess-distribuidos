@@ -35,4 +35,30 @@ public final class Position {
             case BLACK -> Color.BLACK;
         };
     }
+    public MoveResult play(String uci) {
+        Move move = legal(uci);
+        if (move == null) {
+            return new MoveResult.Rejected();
+        }
+        Board next = board.clone();
+        if (!next.doMove(move)) {
+            throw new IllegalStateException("jugada legal rechazada por chesslib: " + uci);
+        }
+        Position position = new Position(next);
+        return new MoveResult.Accepted(position, Optional.empty());
+    }
+    Board board() {
+        return board;
+    }
+    private Move legal(String uci) {
+        if (uci == null || !UCI.matcher(uci).matches()) {
+            return null;
+        }
+        for (Move move : board.legalMoves()) {
+            if (move.toString().equals(uci)) {
+                return move;
+            }
+        }
+        return null;
+    }
 }
