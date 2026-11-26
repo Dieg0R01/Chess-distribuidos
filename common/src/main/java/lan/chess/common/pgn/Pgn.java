@@ -79,6 +79,39 @@ public final class Pgn {
         out.append(game.result().pgn()).append('\n');
         return out.toString();
     }
+    public static String sanLine(List<String> uci) {
+        List<String> san = san(uci);
+        StringBuilder line = new StringBuilder();
+        for (int i = 0; i < san.size(); i++) {
+            if (i > 0) {
+                line.append(' ');
+            }
+            if (i % 2 == 0) {
+                line.append(i / 2 + 1).append(". ");
+            }
+            line.append(san.get(i));
+        }
+        return line.toString();
+    }
+    public static List<String> san(List<String> uci) {
+        Board board = new Board();
+        MoveList list = new MoveList();
+        for (String move : uci) {
+            Move legal = board.legalMoves().stream()
+                    .filter(candidate -> candidate.toString().equals(move))
+                    .findFirst()
+                    .orElseThrow(() -> new IllegalStateException("jugada ausente del PGN: " + move));
+            list.add(legal);
+            if (!board.doMove(legal)) {
+                throw new IllegalStateException("jugada ausente del PGN: " + move);
+            }
+        }
+        try {
+            return List.of(list.toSanArray());
+        } catch (MoveConversionException e) {
+            throw new IllegalStateException("no se pudo escribir el SAN", e);
+        }
+    }
     public static String standard(Termination termination) {
         return switch (termination) {
             case CHECKMATE, STALEMATE, INSUFFICIENT_MATERIAL, REPETITION, FIFTY_MOVE, RESIGN, AGREED_DRAW -> "normal";
