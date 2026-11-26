@@ -21,10 +21,13 @@ import lan.chess.common.domain.TimeControl;
  */
 public final class Pgn {
     public static final String EVENT = "Sala de Ajedrez LAN";
+
     private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("yyyy.MM.dd").withZone(ZoneOffset.UTC);
     private static final int LINE = 80;
+
     private Pgn() {
     }
+
     public record Game(
             String site,
             Instant startedAt,
@@ -60,6 +63,7 @@ public final class Pgn {
             this(site, startedAt, white, black, result, control, termination, gameId, endedAt, uci, List.of());
         }
     }
+
     public static String text(Game game) {
         StringBuilder out = new StringBuilder();
         header(out, "Event", EVENT);
@@ -76,9 +80,10 @@ public final class Pgn {
         header(out, "EndReason", game.termination().name());
         header(out, "EndTime", DateTimeFormatter.ISO_INSTANT.format(game.endedAt().truncatedTo(ChronoUnit.SECONDS)));
         out.append('\n');
-        out.append(game.result().pgn()).append('\n');
+        out.append(movetext(san(game.uci()), game.clocks(), game.result().pgn()));
         return out.toString();
     }
+
     public static String sanLine(List<String> uci) {
         List<String> san = san(uci);
         StringBuilder line = new StringBuilder();
@@ -93,6 +98,7 @@ public final class Pgn {
         }
         return line.toString();
     }
+
     public static List<String> san(List<String> uci) {
         Board board = new Board();
         MoveList list = new MoveList();
@@ -112,6 +118,7 @@ public final class Pgn {
             throw new IllegalStateException("no se pudo escribir el SAN", e);
         }
     }
+
     public static String standard(Termination termination) {
         return switch (termination) {
             case CHECKMATE, STALEMATE, INSUFFICIENT_MATERIAL, REPETITION, FIFTY_MOVE, RESIGN, AGREED_DRAW -> "normal";
@@ -119,10 +126,58 @@ public final class Pgn {
             case ABANDON -> "abandoned";
         };
     }
+
+    private static String clock(long ms) {
+        long total = Math.max(0, ms) / 1000;
+        long hours = total / 3600;
+        long minutes = (total % 3600) / 60;
+        long seconds = total % 60;
+        return hours + ":" + pad(minutes) + ":" + pad(seconds);
+    }
+
+    private static String pad(long value) {
+        if (value < 10) {
+            return "0" + value;
+        }
+        return Long.toString(value);
+    }
+
     private static void header(StringBuilder out, String name, String value) {
         out.append('[').append(name).append(" \"").append(escape(value)).append("\"]\n");
     }
+
     private static String escape(String value) {
         return value.replace("\\", "\\\\").replace("\"", "\\\"");
+    }
+
+    private static String movetext(List<String> san, List<Long> clocks, String result) {
+        List<String> tokens = new ArrayList<>();
+        for (int i = 0; i < san.size(); i++) {
+            if (i % 2 == 0) {
+                tokens.add((i / 2 + 1) + ".");
+            }
+            tokens.add(san.get(i));
+            if (!clocks.isEmpty()) {
+                tokens.add("{[%clk " + clock(clocks.get(i)) + "]}");
+            }
+        }
+        tokens.add(result);
+        StringBuilder out = new StringBuilder();
+        StringBuilder line = new StringBuilder();
+        for (String token : tokens) {
+            if (line.isEmpty()) {
+                line.append(token);
+            } else if (line.length() + 1 + token.length() <= LINE) {
+                line.append(' ').append(token);
+            } else {
+                out.append(line).append('\n');
+                line.setLength(0);
+                line.append(token);
+            }
+        }
+        if (!line.isEmpty()) {
+            out.append(line).append('\n');
+        }
+        return out.toString();
     }
 }
