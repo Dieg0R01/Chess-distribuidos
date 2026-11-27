@@ -16,7 +16,16 @@ public enum Order {
     READY(8),
     MATCH_CANCELLED(9),
     START(10),
-    SESSION_CLOSED(11);
+    SESSION_CLOSED(11),
+    MOVE(16),
+    RESIGN(17),
+    DRAW_OFFER(18),
+    DRAW_ACCEPT(19),
+    DRAW_DECLINE(20),
+    GAME_OVER(21),
+    MOVED(22),
+    DRAW_OFFERED(23),
+    DRAW_DECLINED(24);
 
     private final int code;
 
