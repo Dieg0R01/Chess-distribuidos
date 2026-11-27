@@ -10,7 +10,11 @@ public enum ProtocolError {
     WRONG_STATE(false),
     QUEUE_FULL(false),
     NOT_READY_PHASE(false),
-    UNSUPPORTED_VERSION(true);
+    UNSUPPORTED_VERSION(true),
+    ILLEGAL_MOVE(false),
+    NOT_YOUR_TURN(false),
+    DRAW_NOT_ALLOWED(false),
+    DRAW_NOT_PENDING(false);
 
     private final boolean closesSeat;
 
