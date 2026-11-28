@@ -16,10 +16,13 @@ import lan.chess.server.log.Events;
  */
 public final class Archive {
     private static final Logger LOG = Logger.getLogger("lan.chess.server");
+
     private final Path directory;
+
     public Archive(Path directory) {
         this.directory = directory;
     }
+
     public List<String> ids() {
         try (Stream<Path> listing = Files.list(directory)) {
             return listing
@@ -34,12 +37,36 @@ public final class Archive {
             return List.of();
         }
     }
+
     public boolean contains(UUID id) {
         return Files.isRegularFile(file(id.toString()));
     }
+
+    public void store(ClosedGame game) {
+        try {
+            Files.writeString(file(game.gameId()), game.pgnText(), StandardCharsets.UTF_8);
+            LOG.info(Events.pgnPublished(game.gameId()));
+        } catch (IOException e) {
+            LOG.info(Events.pgnFailed(game.gameId(), "io"));
+        }
+    }
+
+    public byte[] read(UUID id) {
+        Path path = file(id.toString());
+        if (!Files.isRegularFile(path)) {
+            return null;
+        }
+        try {
+            return Files.readAllBytes(path);
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
     private Path file(String gameId) {
         return directory.resolve(gameId + ".pgn");
     }
+
     private static boolean canonical(String gameId) {
         try {
             return UUID.fromString(gameId).toString().equals(gameId);
