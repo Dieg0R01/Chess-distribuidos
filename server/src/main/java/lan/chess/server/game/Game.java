@@ -96,12 +96,54 @@ public final class Game {
     public void open() {
         submit(this::begin);
     }
+    public void post(Color color, String uci, long receivedNanos) {
+        submit(() -> onMove(color, uci, receivedNanos));
+    }
     private void begin() {
         startedAt = Instant.now();
         turnStartNanos = nanos.getAsLong();
         Frame start = Frame.of(Order.START, whiteMs + " " + blackMs);
         white.send(start);
         black.send(start);
+    }
+    private void onMove(Color color, String uci, long receivedNanos) {
+        if (over) {
+            return;
+        }
+        long now = nanos.getAsLong();
+        long elapsed = Math.max(0, TimeUnit.NANOSECONDS.toMillis(now - turnStartNanos));
+        Turn.Decision decision = Turn.decide(
+                position,
+                whiteMs,
+                blackMs,
+                elapsed,
+                control.incrementMs(),
+                color,
+                uci);
+        switch (decision) {
+            case Turn.Decision.Played played -> accept(color, uci, receivedNanos, played, now);
+            case Turn.Decision.Illegal() -> reject(color, ProtocolError.ILLEGAL_MOVE);
+            case Turn.Decision.NotYourTurn() -> reject(color, ProtocolError.NOT_YOUR_TURN);
+            case Turn.Decision.Flagged() -> {
+            }
+        }
+    }
+    private void accept(Color color, String uci, long receivedNanos, Turn.Decision.Played played, long now) {
+        position = played.position();
+        whiteMs = played.whiteMs();
+        blackMs = played.blackMs();
+        ply++;
+        moves.add(uci);
+        clocks.add(remaining(color));
+        long procMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - receivedNanos);
+        LOG.info(Events.moveAccepted(gameId, ply, uci, procMs));
+        Frame moved = Frame.of(Order.MOVED, Turn.movedBody(uci, whiteMs, blackMs));
+        white.send(moved);
+        black.send(moved);
+    }
+    private void reject(Color color, ProtocolError error) {
+        seat(color).send(Frame.of(Order.ERROR, error.name()));
+        LOG.info(Events.moveRejected(gameId, error.name()));
     }
     private void submit(Runnable task) {
         try {
