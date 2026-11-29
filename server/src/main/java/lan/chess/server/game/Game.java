@@ -28,6 +28,7 @@ import lan.chess.server.log.Events;
  */
 public final class Game {
     private static final Logger LOG = Logger.getLogger("lan.chess.server");
+
     private final String gameId;
     private final TimeControl control;
     private final Seat white;
@@ -52,6 +53,7 @@ public final class Game {
     private final List<String> moves = new ArrayList<>();
     private final List<Long> clocks = new ArrayList<>();
     private Archive archive;
+
     public Game(
             String gameId,
             TimeControl control,
@@ -62,6 +64,7 @@ public final class Game {
             LongSupplier nanos) {
         this(gameId, control, Position.initial(), control.initialMs(), control.initialMs(), white, black, timers, executor, nanos);
     }
+
     public Game(
             String gameId,
             TimeControl control,
@@ -84,27 +87,46 @@ public final class Game {
         this.whiteMs = whiteMs;
         this.blackMs = blackMs;
     }
+
     public void whenFinished(Runnable callback) {
         this.whenFinished = callback;
     }
+
     public void describe(String site, String whiteName, String blackName, Archive archive) {
         this.site = site;
         this.whiteName = whiteName;
         this.blackName = blackName;
         this.archive = archive;
     }
+
     public void open() {
         submit(this::begin);
     }
+
     public void post(Color color, String uci, long receivedNanos) {
         submit(() -> onMove(color, uci, receivedNanos));
     }
+
     public void resign(Color color) {
         submit(() -> onResign(color));
     }
+
+    public void offer(Color color) {
+        submit(() -> onOffer(color));
+    }
+
+    public void acceptDraw(Color color) {
+        submit(() -> onAccept(color));
+    }
+
+    public void declineDraw(Color color) {
+        submit(() -> onDecline(color));
+    }
+
     public void abandon(Color color, AbandonCause cause) {
         submit(() -> onAbandon(color, cause));
     }
+
     private void begin() {
         startedAt = Instant.now();
         turnStartNanos = nanos.getAsLong();
@@ -113,6 +135,7 @@ public final class Game {
         white.send(start);
         black.send(start);
     }
+
     private void onMove(Color color, String uci, long receivedNanos) {
         if (over) {
             return;
@@ -134,6 +157,7 @@ public final class Game {
             case Turn.Decision.Flagged() -> finish(Ending.timeout(position, position.sideToMove()));
         }
     }
+
     private void accept(Color color, String uci, long receivedNanos, Turn.Decision.Played played, long now) {
         position = played.position();
         whiteMs = played.whiteMs();
@@ -158,10 +182,12 @@ public final class Game {
         turnStartNanos = now;
         arm(clockMs());
     }
+
     private void reject(Color color, ProtocolError error) {
         seat(color).send(Frame.of(Order.ERROR, error.name()));
         LOG.info(Events.moveRejected(gameId, error.name()));
     }
+
     private void onFlag(int flaggedPly) {
         if (over) {
             return;
@@ -179,12 +205,14 @@ public final class Game {
         LOG.info(Events.flagFired(gameId, flaggedPly, elapsed - clock));
         finish(Ending.timeout(position, position.sideToMove()));
     }
+
     private void onResign(Color color) {
         if (over) {
             return;
         }
         finish(Ending.resign(color));
     }
+
     private void onAbandon(Color color, AbandonCause cause) {
         if (over) {
             return;
@@ -192,10 +220,55 @@ public final class Game {
         LOG.info(Events.abandon(gameId, color.name(), cause.name()));
         finish(Ending.abandon(color));
     }
+
+    private void onOffer(Color color) {
+        if (over) {
+            return;
+        }
+        if (ply == 0 || position.sideToMove() == color || offeredPly == ply) {
+            seat(color).send(Frame.of(Order.ERROR, ProtocolError.DRAW_NOT_ALLOWED.name()));
+            return;
+        }
+        pendingFrom = color;
+        offeredPly = ply;
+        tellOffered(color);
+    }
+
+    private void onAccept(Color color) {
+        if (over) {
+            return;
+        }
+        if (pendingFrom == null || pendingFrom == color) {
+            seat(color).send(Frame.of(Order.ERROR, ProtocolError.DRAW_NOT_PENDING.name()));
+            return;
+        }
+        LOG.info(Events.drawAccepted(gameId, color.name()));
+        finish(Ending.agreedDraw());
+    }
+
+    private void onDecline(Color color) {
+        if (over) {
+            return;
+        }
+        if (pendingFrom == null || pendingFrom == color) {
+            seat(color).send(Frame.of(Order.ERROR, ProtocolError.DRAW_NOT_PENDING.name()));
+            return;
+        }
+        Color offerer = pendingFrom;
+        pendingFrom = null;
+        tellDeclined(offerer);
+    }
+
+    private void tellOffered(Color offerer) {
+        LOG.info(Events.drawOffered(gameId, offerer.name()));
+        seat(offerer.opposite()).send(Frame.of(Order.DRAW_OFFERED, ""));
+    }
+
     private void tellDeclined(Color offerer) {
         LOG.info(Events.drawDeclined(gameId, offerer.name()));
         seat(offerer).send(Frame.of(Order.DRAW_DECLINED, ""));
     }
+
     private void finish(Ending ending) {
         if (over) {
             return;
@@ -218,6 +291,7 @@ public final class Game {
             finished.run();
         }
     }
+
     private ClosedGame closed(Ending ending) {
         String text = Pgn.text(new Pgn.Game(
                 site,
@@ -233,6 +307,7 @@ public final class Game {
                 List.copyOf(clocks)));
         return new ClosedGame(gameId, text);
     }
+
     private void arm(long delayMs) {
         ScheduledFuture<?> current = flag;
         if (current != null) {
@@ -245,6 +320,7 @@ public final class Game {
             // El servidor ya no acepta plazos.
         }
     }
+
     private void submit(Runnable task) {
         try {
             executor.execute(task);
@@ -252,21 +328,25 @@ public final class Game {
             // La partida ya se está cerrando.
         }
     }
+
     private long remaining(Color color) {
         return switch (color) {
             case WHITE -> whiteMs;
             case BLACK -> blackMs;
         };
     }
+
     private long clockMs() {
         return switch (position.sideToMove()) {
             case WHITE -> whiteMs;
             case BLACK -> blackMs;
         };
     }
+
     private long elapsedMs() {
         return Math.max(0, TimeUnit.NANOSECONDS.toMillis(nanos.getAsLong() - turnStartNanos));
     }
+
     private Seat seat(Color color) {
         return switch (color) {
             case WHITE -> white;
