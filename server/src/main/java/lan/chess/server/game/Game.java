@@ -102,6 +102,7 @@ public final class Game {
     private void begin() {
         startedAt = Instant.now();
         turnStartNanos = nanos.getAsLong();
+        arm(clockMs());
         Frame start = Frame.of(Order.START, whiteMs + " " + blackMs);
         white.send(start);
         black.send(start);
@@ -124,8 +125,7 @@ public final class Game {
             case Turn.Decision.Played played -> accept(color, uci, receivedNanos, played, now);
             case Turn.Decision.Illegal() -> reject(color, ProtocolError.ILLEGAL_MOVE);
             case Turn.Decision.NotYourTurn() -> reject(color, ProtocolError.NOT_YOUR_TURN);
-            case Turn.Decision.Flagged() -> {
-            }
+            case Turn.Decision.Flagged() -> finish(Ending.timeout(position, position.sideToMove()));
         }
     }
     private void accept(Color color, String uci, long receivedNanos, Turn.Decision.Played played, long now) {
@@ -133,6 +133,11 @@ public final class Game {
         whiteMs = played.whiteMs();
         blackMs = played.blackMs();
         ply++;
+        if (pendingFrom != null && pendingFrom != color) {
+            Color offerer = pendingFrom;
+            pendingFrom = null;
+            tellDeclined(offerer);
+        }
         moves.add(uci);
         clocks.add(remaining(color));
         long procMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - receivedNanos);
@@ -140,10 +145,86 @@ public final class Game {
         Frame moved = Frame.of(Order.MOVED, Turn.movedBody(uci, whiteMs, blackMs));
         white.send(moved);
         black.send(moved);
+        if (played.ending().isPresent()) {
+            finish(played.ending().get());
+            return;
+        }
+        turnStartNanos = now;
+        arm(clockMs());
     }
     private void reject(Color color, ProtocolError error) {
         seat(color).send(Frame.of(Order.ERROR, error.name()));
         LOG.info(Events.moveRejected(gameId, error.name()));
+    }
+    private void onFlag(int flaggedPly) {
+        if (over) {
+            return;
+        }
+        if (flaggedPly != ply) {
+            LOG.info(Events.flagStale(gameId, flaggedPly, elapsedMs()));
+            return;
+        }
+        long elapsed = elapsedMs();
+        long clock = clockMs();
+        if (elapsed < clock) {
+            arm(clock - elapsed);
+            return;
+        }
+        LOG.info(Events.flagFired(gameId, flaggedPly, elapsed - clock));
+        finish(Ending.timeout(position, position.sideToMove()));
+    }
+    private void tellDeclined(Color offerer) {
+        LOG.info(Events.drawDeclined(gameId, offerer.name()));
+        seat(offerer).send(Frame.of(Order.DRAW_DECLINED, ""));
+    }
+    private void finish(Ending ending) {
+        if (over) {
+            return;
+        }
+        over = true;
+        pendingFrom = null;
+        ScheduledFuture<?> current = flag;
+        if (current != null) {
+            current.cancel(false);
+        }
+        LOG.info(Events.gameOver(gameId, ending.result().pgn(), ending.termination().name()));
+        if (archive != null) {
+            archive.store(closed(ending));
+        }
+        Frame frame = Frame.of(Order.GAME_OVER, gameId + " " + ending.result().pgn() + " " + ending.termination().name());
+        white.send(frame);
+        black.send(frame);
+        Runnable finished = whenFinished;
+        if (finished != null) {
+            finished.run();
+        }
+    }
+    private ClosedGame closed(Ending ending) {
+        String text = Pgn.text(new Pgn.Game(
+                site,
+                startedAt,
+                whiteName,
+                blackName,
+                ending.result(),
+                control,
+                ending.termination(),
+                gameId,
+                Instant.now(),
+                List.copyOf(moves),
+                List.copyOf(clocks)));
+        return new ClosedGame(gameId, text);
+    }
+    private void arm(long delayMs) {
+        ScheduledFuture<?> current = flag;
+        if (current != null) {
+            current.cancel(false);
+        }
+        int turn = ply;
+        try {
+            flag = timers.schedule(() -> submit(() -> onFlag(turn)), Math.max(0, delayMs), TimeUnit.MILLISECONDS);
+        } catch (RejectedExecutionException ignored) {
+            // El servidor ya no acepta plazos.
+        }
     }
     private void submit(Runnable task) {
         try {
