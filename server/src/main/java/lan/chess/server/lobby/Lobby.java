@@ -134,6 +134,69 @@ public final class Lobby {
             lane.remove(session);
         }
     }
+    public byte[] roomXml() {
+        try {
+            Document document = document();
+            Element room = document.createElement("room");
+            room.setAttribute("advertisedHost", advertisedHost);
+            room.setAttribute("tcpPort", Integer.toString(tcpPort));
+            room.setAttribute("httpPort", Integer.toString(httpPort));
+            document.appendChild(room);
+            int free = Math.max(0, tables.availablePermits());
+            int active = Math.max(0, config.maxGames() - free);
+            Element capacity = document.createElement("capacity");
+            capacity.setAttribute("maxGames", Integer.toString(config.maxGames()));
+            capacity.setAttribute("activeGames", Integer.toString(active));
+            capacity.setAttribute("freeSlots", Integer.toString(free));
+            room.appendChild(capacity);
+            for (TimeControl control : config.controls()) {
+                room.appendChild(queueElement(document, lanes.get(control)));
+            }
+            return bytes(document);
+        } catch (ParserConfigurationException | TransformerException e) {
+            return "<error status=\"500\" message=\"room\"/>".getBytes(StandardCharsets.UTF_8);
+        }
+    }
+    private static Document document() throws ParserConfigurationException {
+        DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+        factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
+        factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+        return factory.newDocumentBuilder().newDocument();
+    }
+    private static byte[] bytes(Document document) throws TransformerException {
+        TransformerFactory transformers = TransformerFactory.newInstance();
+        transformers.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
+        Transformer transformer = transformers.newTransformer();
+        transformer.setOutputProperty(OutputKeys.OMIT_XML_DECLARATION, "yes");
+        transformer.setOutputProperty(OutputKeys.ENCODING, "UTF-8");
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        transformer.transform(new DOMSource(document), new StreamResult(output));
+        return output.toByteArray();
+    }
+    private Element queueElement(Document document, Lane lane) {
+        Element queue = document.createElement("queue");
+        queue.setAttribute("control", lane.control.name());
+        appendLine(document, queue, lane.pulled);
+        appendLine(document, queue, lane.tableWhite);
+        appendLine(document, queue, lane.tableBlack);
+        for (Session session : lane.queue) {
+            appendLine(document, queue, session);
+        }
+        return queue;
+    }
+    private static void appendLine(Document document, Element queue, Session session) {
+        if (session != null && session.state() == SeatState.QUEUED && session.alias() != null) {
+            queue.appendChild(player(document, session, "line"));
+        }
+    }
+    private static Element player(Document document, Session session, String place) {
+        long waited = Math.max(0, (System.nanoTime() - session.joinedAtNanos()) / 1_000_000L);
+        Element element = document.createElement("player");
+        element.setAttribute("alias", session.alias().value());
+        element.setAttribute("waitedMs", Long.toString(waited));
+        element.setAttribute("place", place);
+        return element;
+    }
     private void match(Lane lane) {
         Session pending = null;
         while (running.get() && !Thread.currentThread().isInterrupted()) {
