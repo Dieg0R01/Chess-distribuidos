@@ -75,6 +75,13 @@ public final class Lobby {
             lanes.put(control, new Lane(control, config.queuePerControl()));
         }
     }
+    public void start() {
+        for (Lane lane : lanes.values()) {
+            Thread thread = Thread.ofPlatform().name("chess-matchmaker-" + lane.control.name()).unstarted(() -> match(lane));
+            matchmakers.add(thread);
+            thread.start();
+        }
+    }
     public void armJoin(Session session) {
         session.armJoinTimer(timers, config.joinMs());
     }
@@ -126,6 +133,144 @@ public final class Lobby {
         for (Lane lane : lanes.values()) {
             lane.remove(session);
         }
+    }
+    private void match(Lane lane) {
+        Session pending = null;
+        while (running.get() && !Thread.currentThread().isInterrupted()) {
+            Session white = pending != null ? pending : take(lane);
+            pending = null;
+            if (white == null) {
+                lane.pulled = null;
+                return;
+            }
+            if (white.state() != SeatState.QUEUED) {
+                lane.pulled = null;
+                continue;
+            }
+            lane.pulled = white;
+            Session black = take(lane);
+            lane.pulled = null;
+            if (black == null) {
+                return;
+            }
+            if (black.state() != SeatState.QUEUED) {
+                pending = white.state() == SeatState.QUEUED ? white : null;
+                continue;
+            }
+            if (white.state() != SeatState.QUEUED) {
+                pending = black;
+                continue;
+            }
+            pending = seatThem(lane, white, black);
+        }
+    }
+    private Session take(Lane lane) {
+        while (running.get() && !Thread.currentThread().isInterrupted()) {
+            Session session = lane.poll(running);
+            if (session == null) {
+                return null;
+            }
+            if (session.state() == SeatState.QUEUED) {
+                return session;
+            }
+        }
+        return null;
+    }
+    private Session seatThem(Lane lane, Session white, Session black) {
+        boolean announced = false;
+        lane.tableWhite = white;
+        lane.tableBlack = black;
+        while (running.get() && !Thread.currentThread().isInterrupted()) {
+            if (white.state() != SeatState.QUEUED || black.state() != SeatState.QUEUED) {
+                lane.tableWhite = null;
+                lane.tableBlack = null;
+                return white.state() == SeatState.QUEUED ? white : black.state() == SeatState.QUEUED ? black : null;
+            }
+            try {
+                if (!tables.tryAcquire(250, TimeUnit.MILLISECONDS)) {
+                    if (!announced) {
+                        white.send(Frame.of(Order.PAIRED, Color.WHITE.name() + " " + black.alias().value()));
+                        black.send(Frame.of(Order.PAIRED, Color.BLACK.name() + " " + white.alias().value()));
+                        announced = true;
+                    }
+                    continue;
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                lane.tableWhite = null;
+                lane.tableBlack = null;
+                return null;
+            }
+            if (!white.compareAndSet(SeatState.QUEUED, SeatState.AWAITING_READY)
+                    || !black.compareAndSet(SeatState.QUEUED, SeatState.AWAITING_READY)) {
+                tables.release();
+                lane.tableWhite = null;
+                lane.tableBlack = null;
+                return white.state() == SeatState.QUEUED ? white : black.state() == SeatState.QUEUED ? black : null;
+            }
+            lane.tableWhite = null;
+            lane.tableBlack = null;
+            AtomicBoolean once = new AtomicBoolean();
+            Runnable release = () -> {
+                if (once.compareAndSet(false, true)) {
+                    tables.release();
+                }
+            };
+            white.onTable(release);
+            black.onTable(release);
+            String gameId = UUID.randomUUID().toString();
+            ReadyTable table = new ReadyTable(this, gameId, lane.control, white, black, release, timers, config.readyMs());
+            white.attachTable(table);
+            black.attachTable(table);
+            table.open();
+            white.send(Frame.of(Order.MATCH_READY, matchReady(gameId, Color.WHITE, lane.control, black)));
+            black.send(Frame.of(Order.MATCH_READY, matchReady(gameId, Color.BLACK, lane.control, white)));
+            return null;
+        }
+        lane.tableWhite = null;
+        lane.tableBlack = null;
+        return null;
+    }
+    private static String matchReady(String gameId, Color color, TimeControl control, Session opponent) {
+        return gameId + " " + color.name() + " " + control.name() + " " + opponent.alias().value();
+    }
+    void requeue(Session session, String reason) {
+        session.clearReady();
+        TimeControl control = session.control();
+        Lane lane = control == null ? null : lanes.get(control);
+        if (lane == null || session.alias() == null) {
+            return;
+        }
+        session.assignQueue(session.alias(), control, arrival.incrementAndGet());
+        if (!session.compareAndSet(SeatState.AWAITING_READY, SeatState.QUEUED)) {
+            return;
+        }
+        if (!lane.offer(session, () -> {
+            session.cancelJoinTimer();
+            session.send(Frame.of(Order.MATCH_CANCELLED, reason + " QUEUED"));
+            session.send(Frame.of(Order.JOINED, control.name() + " " + linePosition(lane, session)));
+        })) {
+            session.compareAndSet(SeatState.QUEUED, SeatState.CONNECTED);
+            session.clearControl();
+            armJoin(session);
+            session.send(Frame.of(Order.MATCH_CANCELLED, reason + " QUEUED"));
+            session.send(Frame.of(Order.ERROR, ProtocolError.QUEUE_FULL.name()));
+            return;
+        }
+    }
+    void openGame(String gameId, TimeControl control, Session white, Session black) {
+        ExecutorService executor = ReadyTable.gameExecutor(gameId);
+        games.add(executor);
+        Game game = new Game(gameId, control, white, black, timers, executor, System::nanoTime);
+        game.whenFinished(() -> {
+            white.beginArchive();
+            black.beginArchive();
+            executor.shutdown();
+        });
+        game.describe(advertisedHost, white.alias().value(), black.alias().value(), archive);
+        white.attachGame(game, Color.WHITE);
+        black.attachGame(game, Color.BLACK);
+        game.open();
     }
     private static int linePosition(Lane lane, Session session) {
         int position = 1;
