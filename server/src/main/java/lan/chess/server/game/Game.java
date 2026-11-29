@@ -99,6 +99,12 @@ public final class Game {
     public void post(Color color, String uci, long receivedNanos) {
         submit(() -> onMove(color, uci, receivedNanos));
     }
+    public void resign(Color color) {
+        submit(() -> onResign(color));
+    }
+    public void abandon(Color color, AbandonCause cause) {
+        submit(() -> onAbandon(color, cause));
+    }
     private void begin() {
         startedAt = Instant.now();
         turnStartNanos = nanos.getAsLong();
@@ -172,6 +178,19 @@ public final class Game {
         }
         LOG.info(Events.flagFired(gameId, flaggedPly, elapsed - clock));
         finish(Ending.timeout(position, position.sideToMove()));
+    }
+    private void onResign(Color color) {
+        if (over) {
+            return;
+        }
+        finish(Ending.resign(color));
+    }
+    private void onAbandon(Color color, AbandonCause cause) {
+        if (over) {
+            return;
+        }
+        LOG.info(Events.abandon(gameId, color.name(), cause.name()));
+        finish(Ending.abandon(color));
     }
     private void tellDeclined(Color offerer) {
         LOG.info(Events.drawDeclined(gameId, offerer.name()));
