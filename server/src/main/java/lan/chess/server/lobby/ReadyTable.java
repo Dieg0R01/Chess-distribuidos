@@ -24,6 +24,7 @@ public final class ReadyTable {
         STARTED,
         CANCELLED
     }
+
     private final Lobby lobby;
     private final String gameId;
     private final TimeControl control;
@@ -35,6 +36,7 @@ public final class ReadyTable {
     private final AtomicReference<Phase> phase = new AtomicReference<>(Phase.OPEN);
     private final CyclicBarrier barrier;
     private ScheduledFuture<?> deadline;
+
     ReadyTable(
             Lobby lobby,
             String gameId,
@@ -54,6 +56,15 @@ public final class ReadyTable {
         this.readyMs = readyMs;
         this.barrier = new CyclicBarrier(2, this::startGame);
     }
+
+    void open() {
+        try {
+            deadline = timers.schedule(this::onTimeout, readyMs, TimeUnit.MILLISECONDS);
+        } catch (RejectedExecutionException ignored) {
+            onTimeout();
+        }
+    }
+
     public void ready(Session session) {
         if (!session.claimReady()) {
             return;
@@ -66,6 +77,58 @@ public final class ReadyTable {
             Thread.currentThread().interrupt();
         }
     }
+
+    public void onClosed(Session session, CloseReason reason) {
+        if (reason == CloseReason.SERVER_STOPPING) {
+            if (phase.compareAndSet(Phase.OPEN, Phase.CANCELLED)) {
+                disarm();
+                releasePermit.run();
+            }
+            return;
+        }
+        if (!beginCancel()) {
+            return;
+        }
+        settle(session == white ? black : white, "OPPONENT_LEFT");
+        releasePermit.run();
+    }
+
+    private void onTimeout() {
+        if (!beginCancel()) {
+            return;
+        }
+        settle(white, "READY_TIMEOUT");
+        settle(black, "READY_TIMEOUT");
+        releasePermit.run();
+    }
+
+    private void settle(Session session, String reason) {
+        if (session.state() != SeatState.AWAITING_READY) {
+            return;
+        }
+        lobby.requeue(session, reason);
+    }
+
+    private boolean beginCancel() {
+        if (!phase.compareAndSet(Phase.OPEN, Phase.CANCELLED)) {
+            return false;
+        }
+        disarm();
+        return true;
+    }
+
+    private void disarm() {
+        ScheduledFuture<?> timer = deadline;
+        if (timer != null) {
+            timer.cancel(false);
+        }
+        try {
+            barrier.reset();
+        } catch (RuntimeException ignored) {
+            // La barrera ya estaba rota.
+        }
+    }
+
     private void startGame() {
         if (!phase.compareAndSet(Phase.OPEN, Phase.STARTED)) {
             return;
@@ -78,6 +141,7 @@ public final class ReadyTable {
         black.compareAndSet(SeatState.AWAITING_READY, SeatState.IN_GAME);
         lobby.openGame(gameId, control, white, black);
     }
+
     static ExecutorService gameExecutor(String gameId) {
         String name = "chess-game-" + gameId.substring(0, 8);
         return Executors.newSingleThreadExecutor(runnable -> Thread.ofPlatform().name(name).unstarted(runnable));
