@@ -85,6 +85,13 @@ public final class Lobby {
     public void armJoin(Session session) {
         session.armJoinTimer(timers, config.joinMs());
     }
+    public void armArchiveGrace(Session session) {
+        try {
+            timers.schedule(() -> session.close(null), 5, TimeUnit.SECONDS);
+        } catch (RejectedExecutionException ignored) {
+            session.close(null);
+        }
+    }
     public void join(Session session, String body) {
         Parse parse = parsedOptional(body);
         if (parse.error.isPresent()) {
@@ -157,6 +164,33 @@ public final class Lobby {
             return "<error status=\"500\" message=\"room\"/>".getBytes(StandardCharsets.UTF_8);
         }
     }
+    public byte[] gamesXml() {
+        try {
+            Document document = document();
+            Element games = document.createElement("games");
+            List<String> ids = archive.ids();
+            games.setAttribute("count", Integer.toString(ids.size()));
+            document.appendChild(games);
+            for (String id : ids) {
+                games.appendChild(gameElement(document, id));
+            }
+            return bytes(document);
+        } catch (ParserConfigurationException | TransformerException e) {
+            return "<error status=\"500\" message=\"games\"/>".getBytes(StandardCharsets.UTF_8);
+        }
+    }
+    public byte[] gameXml(UUID id) {
+        if (!archive.contains(id)) {
+            return null;
+        }
+        try {
+            Document document = document();
+            document.appendChild(gameElement(document, id.toString()));
+            return bytes(document);
+        } catch (ParserConfigurationException | TransformerException e) {
+            return "<error status=\"500\" message=\"game\"/>".getBytes(StandardCharsets.UTF_8);
+        }
+    }
     private static Document document() throws ParserConfigurationException {
         DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
         factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
@@ -172,6 +206,14 @@ public final class Lobby {
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         transformer.transform(new DOMSource(document), new StreamResult(output));
         return output.toByteArray();
+    }
+    private static Element gameElement(Document document, String id) {
+        Element game = document.createElement("game");
+        game.setAttribute("id", id);
+        return game;
+    }
+    public byte[] pgn(UUID id) {
+        return archive.read(id);
     }
     private Element queueElement(Document document, Lane lane) {
         Element queue = document.createElement("queue");
