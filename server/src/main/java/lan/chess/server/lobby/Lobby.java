@@ -60,6 +60,7 @@ public final class Lobby {
     private final List<Thread> matchmakers = new ArrayList<>();
     private final List<ExecutorService> games = new CopyOnWriteArrayList<>();
     private final Archive archive;
+
     public Lobby(ServerConfig config, String advertisedHost, int tcpPort, int httpPort) {
         this.config = config;
         this.advertisedHost = advertisedHost;
@@ -75,6 +76,7 @@ public final class Lobby {
             lanes.put(control, new Lane(control, config.queuePerControl()));
         }
     }
+
     public void start() {
         for (Lane lane : lanes.values()) {
             Thread thread = Thread.ofPlatform().name("chess-matchmaker-" + lane.control.name()).unstarted(() -> match(lane));
@@ -82,9 +84,38 @@ public final class Lobby {
             thread.start();
         }
     }
+
+    public void stop(Runnable notify) {
+        if (!running.compareAndSet(true, false)) {
+            return;
+        }
+        for (Lane lane : lanes.values()) {
+            lane.wake();
+        }
+        for (Thread thread : matchmakers) {
+            thread.interrupt();
+        }
+        for (ExecutorService game : games) {
+            game.shutdownNow();
+        }
+        for (ExecutorService game : games) {
+            try {
+                game.awaitTermination(2, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        timers.shutdownNow();
+        for (Thread thread : matchmakers) {
+            Threads.join(thread);
+        }
+        notify.run();
+    }
+
     public void armJoin(Session session) {
         session.armJoinTimer(timers, config.joinMs());
     }
+
     public void armArchiveGrace(Session session) {
         try {
             timers.schedule(() -> session.close(null), 5, TimeUnit.SECONDS);
@@ -92,6 +123,7 @@ public final class Lobby {
             session.close(null);
         }
     }
+
     public void join(Session session, String body) {
         Parse parse = parsedOptional(body);
         if (parse.error.isPresent()) {
@@ -116,6 +148,7 @@ public final class Lobby {
             return;
         }
     }
+
     public void leave(Session session) {
         if (!session.compareAndSet(SeatState.QUEUED, SeatState.CONNECTED)) {
             session.send(Frame.of(Order.ERROR, ProtocolError.WRONG_STATE.name()));
@@ -131,16 +164,19 @@ public final class Lobby {
         session.clearControl();
         armJoin(session);
     }
+
     public void detach(Session session) {
         unlink(session);
         session.releaseTableOnce();
     }
+
     public void unlink(Session session) {
         session.cancelJoinTimer();
         for (Lane lane : lanes.values()) {
             lane.remove(session);
         }
     }
+
     public byte[] roomXml() {
         try {
             Document document = document();
@@ -164,6 +200,7 @@ public final class Lobby {
             return "<error status=\"500\" message=\"room\"/>".getBytes(StandardCharsets.UTF_8);
         }
     }
+
     public byte[] gamesXml() {
         try {
             Document document = document();
@@ -179,6 +216,7 @@ public final class Lobby {
             return "<error status=\"500\" message=\"games\"/>".getBytes(StandardCharsets.UTF_8);
         }
     }
+
     public byte[] gameXml(UUID id) {
         if (!archive.contains(id)) {
             return null;
@@ -191,12 +229,14 @@ public final class Lobby {
             return "<error status=\"500\" message=\"game\"/>".getBytes(StandardCharsets.UTF_8);
         }
     }
+
     private static Document document() throws ParserConfigurationException {
         DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
         factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
         factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
         return factory.newDocumentBuilder().newDocument();
     }
+
     private static byte[] bytes(Document document) throws TransformerException {
         TransformerFactory transformers = TransformerFactory.newInstance();
         transformers.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
@@ -207,14 +247,17 @@ public final class Lobby {
         transformer.transform(new DOMSource(document), new StreamResult(output));
         return output.toByteArray();
     }
+
     private static Element gameElement(Document document, String id) {
         Element game = document.createElement("game");
         game.setAttribute("id", id);
         return game;
     }
+
     public byte[] pgn(UUID id) {
         return archive.read(id);
     }
+
     private Element queueElement(Document document, Lane lane) {
         Element queue = document.createElement("queue");
         queue.setAttribute("control", lane.control.name());
@@ -226,11 +269,13 @@ public final class Lobby {
         }
         return queue;
     }
+
     private static void appendLine(Document document, Element queue, Session session) {
         if (session != null && session.state() == SeatState.QUEUED && session.alias() != null) {
             queue.appendChild(player(document, session, "line"));
         }
     }
+
     private static Element player(Document document, Session session, String place) {
         long waited = Math.max(0, (System.nanoTime() - session.joinedAtNanos()) / 1_000_000L);
         Element element = document.createElement("player");
@@ -239,6 +284,7 @@ public final class Lobby {
         element.setAttribute("place", place);
         return element;
     }
+
     private void match(Lane lane) {
         Session pending = null;
         while (running.get() && !Thread.currentThread().isInterrupted()) {
@@ -269,6 +315,7 @@ public final class Lobby {
             pending = seatThem(lane, white, black);
         }
     }
+
     private Session take(Lane lane) {
         while (running.get() && !Thread.currentThread().isInterrupted()) {
             Session session = lane.poll(running);
@@ -281,6 +328,7 @@ public final class Lobby {
         }
         return null;
     }
+
     private Session seatThem(Lane lane, Session white, Session black) {
         boolean announced = false;
         lane.tableWhite = white;
@@ -336,9 +384,11 @@ public final class Lobby {
         lane.tableBlack = null;
         return null;
     }
+
     private static String matchReady(String gameId, Color color, TimeControl control, Session opponent) {
         return gameId + " " + color.name() + " " + control.name() + " " + opponent.alias().value();
     }
+
     void requeue(Session session, String reason) {
         session.clearReady();
         TimeControl control = session.control();
@@ -363,6 +413,7 @@ public final class Lobby {
             return;
         }
     }
+
     void openGame(String gameId, TimeControl control, Session white, Session black) {
         ExecutorService executor = ReadyTable.gameExecutor(gameId);
         games.add(executor);
@@ -377,6 +428,7 @@ public final class Lobby {
         black.attachGame(game, Color.BLACK);
         game.open();
     }
+
     private static int linePosition(Lane lane, Session session) {
         int position = 1;
         for (Session ahead : new Session[] {lane.pulled, lane.tableWhite, lane.tableBlack}) {
@@ -392,6 +444,7 @@ public final class Lobby {
         }
         return Math.max(1, position - 1);
     }
+
     private Parse parsedOptional(String raw) {
         String body = raw == null ? "" : raw.trim();
         if (body.isEmpty()) {
@@ -423,8 +476,10 @@ public final class Lobby {
         }
         return Parse.ok(new Parsed(alias, control.get()));
     }
+
     private record Parsed(Alias alias, TimeControl control) {
     }
+
     private record Parse(Optional<ProtocolError> error, Parsed parsed) {
         private static Parse error(ProtocolError error) {
             return new Parse(Optional.of(error), null);
@@ -434,6 +489,7 @@ public final class Lobby {
             return new Parse(Optional.empty(), parsed);
         }
     }
+
     private static final class Lane {
         private final TimeControl control;
         private final ArrayBlockingQueue<Session> queue;
