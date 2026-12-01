@@ -31,6 +31,7 @@ import lan.chess.server.net.Session;
 
 public final class ChessServer implements AutoCloseable {
     private static final Logger LOG = Logger.getLogger("lan.chess.server");
+
     private final ServerConfig config;
     private final ServerSocket serverSocket;
     private final HttpServer httpServer;
@@ -42,15 +43,22 @@ public final class ChessServer implements AutoCloseable {
     private final AtomicBoolean running = new AtomicBoolean(true);
     private final FrameCodec codec = new FrameCodec();
     private final Thread acceptor;
-    private ChessServer(ServerConfig config, ServerSocket serverSocket, Lobby lobby) {
+
+    private ChessServer(
+            ServerConfig config,
+            ServerSocket serverSocket,
+            HttpServer httpServer,
+            ExecutorService httpPool,
+            Lobby lobby) {
         this.config = config;
         this.serverSocket = serverSocket;
-        this.httpServer = null;
-        this.httpPool = null;
+        this.httpServer = httpServer;
+        this.httpPool = httpPool;
         this.lobby = lobby;
         this.permits = new Semaphore(config.maxConnections());
         this.acceptor = Thread.ofPlatform().name("chess-acceptor").unstarted(this::acceptLoop);
     }
+
     public static ChessServer start(ServerConfig config) throws ConfigException {
         String advertised;
         try {
@@ -58,25 +66,39 @@ public final class ChessServer implements AutoCloseable {
         } catch (IOException e) {
             throw new ConfigException("No se pudo resolver la dirección anunciada: " + e.getMessage(), e);
         }
+        HttpServer http = null;
+        ExecutorService httpPool = null;
         ServerSocket tcp = null;
         try {
+            httpPool = httpPool(config.httpThreads());
+            http = createHttp(config.bindHost(), config.httpPort(), httpPool);
             tcp = bindTcp(config.bindHost(), config.tcpPort());
-            Lobby lobby = new Lobby(config, advertised, tcp.getLocalPort(), config.httpPort());
-            ChessServer server = new ChessServer(config, tcp, lobby);
-            LOG.info(Events.serverStarted(advertised, tcp.getLocalPort(), config.httpPort(), config.controls()));
+            Lobby lobby = new Lobby(config, advertised, tcp.getLocalPort(), http.getAddress().getPort());
+            http.createContext("/", new HttpRouter(lobby));
+            http.start();
+            ChessServer server = new ChessServer(config, tcp, http, httpPool, lobby);
+            LOG.info(Events.serverStarted(
+                    advertised,
+                    tcp.getLocalPort(),
+                    http.getAddress().getPort(),
+                    config.controls()));
             lobby.start();
             server.acceptor.start();
             return server;
         } catch (ConfigException e) {
-            if (tcp != null) {
-                closeSocket(tcp);
-            }
+            closeQuiet(tcp, http, httpPool);
             throw e;
         }
     }
+
     public int tcpPort() {
         return serverSocket.getLocalPort();
     }
+
+    public int httpPort() {
+        return httpServer.getAddress().getPort();
+    }
+
     @Override
     public void close() {
         if (!running.compareAndSet(true, false)) {
@@ -93,7 +115,10 @@ public final class ChessServer implements AutoCloseable {
                 session.close(CloseReason.SERVER_STOPPING);
             }
         });
+        httpServer.stop(0);
+        httpPool.shutdownNow();
     }
+
     private void acceptLoop() {
         while (running.get()) {
             boolean acquired;
@@ -139,10 +164,21 @@ public final class ChessServer implements AutoCloseable {
             LOG.info(Events.sessionAccepted(session.sessionId(), session.remote()));
         }
     }
+
     private void releaseSeat(Session session) {
         sessions.remove(session.sessionId());
         permits.release();
     }
+
+    private static ExecutorService httpPool(int threads) {
+        AtomicInteger ids = new AtomicInteger();
+        return Executors.newFixedThreadPool(threads, runnable -> {
+            Thread thread = new Thread(runnable);
+            thread.setName("chess-http-" + ids.incrementAndGet());
+            return thread;
+        });
+    }
+
     private static ServerSocket bindTcp(String host, int port) throws ConfigException {
         ServerSocket socket = null;
         try {
@@ -157,6 +193,17 @@ public final class ChessServer implements AutoCloseable {
             throw occupied("tcp", port, e);
         }
     }
+
+    private static HttpServer createHttp(String host, int port, ExecutorService pool) throws ConfigException {
+        try {
+            HttpServer server = HttpServer.create(new InetSocketAddress(host, port), 0);
+            server.setExecutor(pool);
+            return server;
+        } catch (IOException e) {
+            throw occupied("http", port, e);
+        }
+    }
+
     private static ConfigException occupied(String channel, int port, IOException error) {
         String text = error.getMessage() == null ? "" : error.getMessage().toLowerCase(Locale.ROOT);
         if (error instanceof BindException
@@ -167,6 +214,23 @@ public final class ChessServer implements AutoCloseable {
         }
         return new ConfigException("No se pudo abrir " + channel + " " + port + ": " + error.getMessage(), error);
     }
+
+    private static void closeQuiet(ServerSocket tcp, HttpServer http, ExecutorService pool) {
+        if (tcp != null) {
+            closeSocket(tcp);
+        }
+        if (http != null) {
+            try {
+                http.stop(0);
+            } catch (RuntimeException ignored) {
+                // Todavía no había arrancado.
+            }
+        }
+        if (pool != null) {
+            pool.shutdownNow();
+        }
+    }
+
     private static void closeSocket(ServerSocket socket) {
         try {
             socket.close();
@@ -174,6 +238,7 @@ public final class ChessServer implements AutoCloseable {
             // Ya estaba cerrado.
         }
     }
+
     private static void closeSocket(Socket socket) {
         try {
             socket.close();
