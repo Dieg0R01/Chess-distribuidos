@@ -78,8 +78,8 @@ public final class Session implements Seat {
         this.codec = codec;
         this.lobby = lobby;
         this.onClosed = onClosed;
-        this.reader = Thread.ofPlatform().name("chess-session-" + index).unstarted(() -> { });
-        this.writer = Thread.ofPlatform().name("chess-writer-" + index).unstarted(() -> { });
+        this.reader = Thread.ofPlatform().name("chess-session-" + index).unstarted(this::readLoop);
+        this.writer = Thread.ofPlatform().name("chess-writer-" + index).unstarted(this::writeLoop);
     }
     public static Session create(
             Socket socket,
@@ -92,11 +92,13 @@ public final class Session implements Seat {
         return new Session(socket, config, codec, lobby, index, onClosed);
     }
     public void start() throws IOException {
+        writer.start();
         Frame welcome = Frame.of(Order.WELCOME, sessionId.toString());
         if (!outbox.offer(welcome)) {
             close(null);
             throw new IOException("bandeja de salida llena");
         }
+        reader.start();
         lobby.armJoin(this);
     }
     public UUID sessionId() {
@@ -138,6 +140,20 @@ public final class Session implements Seat {
             close(null);
         }
     }
+    public void armJoinTimer(ScheduledExecutorService scheduler, int joinMs) {
+        cancelJoinTimer();
+        try {
+            joinTimer = scheduler.schedule(this::expireJoin, joinMs, TimeUnit.MILLISECONDS);
+        } catch (RejectedExecutionException ignored) {
+            // El servidor ya se está parando.
+        }
+    }
+    public void cancelJoinTimer() {
+        ScheduledFuture<?> timer = joinTimer;
+        if (timer != null) {
+            timer.cancel(false);
+        }
+    }
     public void close(CloseReason reason) {
         if (!open.compareAndSet(true, false)) {
             return;
@@ -150,6 +166,91 @@ public final class Session implements Seat {
         outbox.offer(END);
         closeSocket();
         onClosed.accept(this);
+    }
+    private void expireJoin() {
+        if (state.get() == SeatState.CONNECTED) {
+            close(CloseReason.JOIN_TIMEOUT);
+        }
+    }
+    public void releaseTableOnce() {
+        Runnable release = releaseTable;
+        releaseTable = null;
+        if (release != null) {
+            release.run();
+        }
+    }
+    private void writeLoop() {
+        boolean handedOff = false;
+        try {
+            DataOutputStream out = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream()));
+            while (true) {
+                Frame frame = outbox.take();
+                if (frame == END) {
+                    break;
+                }
+                codec.write(out, frame);
+                out.flush();
+                if (terminal(frame)) {
+                    socket.shutdownOutput();
+                    handedOff = true;
+                    break;
+                }
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (IOException ignored) {
+            // El cliente cerró o la bandeja ya no tiene destino.
+        } finally {
+            if (!handedOff) {
+                closeSocket();
+                close(null);
+            }
+        }
+    }
+    private void readLoop() {
+        try (DataInputStream in = new DataInputStream(new BufferedInputStream(socket.getInputStream()))) {
+            while (open.get()) {
+                try {
+                    handle(codec.read(in));
+                } catch (FrameReadException.InvalidUtf8 e) {
+                    send(Frame.of(Order.ERROR, ProtocolError.UNKNOWN_ORDER.name()));
+                }
+            }
+        } catch (IOException | FrameReadException ignored) {
+            // EOF, longitud ilegal o socket cerrado.
+        } finally {
+            close(null);
+        }
+    }
+    private void handle(Frame frame) {
+        if (frame.version() != FrameCodec.VERSION) {
+            send(Frame.of(Order.ERROR, ProtocolError.UNSUPPORTED_VERSION.name()));
+            close(null);
+            return;
+        }
+        Optional<Order> known = Order.fromCode(frame.orderCode());
+        if (known.isEmpty()) {
+            send(Frame.of(Order.ERROR, ProtocolError.UNKNOWN_ORDER.name()));
+            return;
+        }
+        Order order = known.get();
+        Optional<ProtocolError> rejection = SeatPermissions.reject(state.get(), order);
+        if (rejection.isPresent()) {
+            send(Frame.of(Order.ERROR, rejection.get().name()));
+            return;
+        }
+        switch (order) {
+            case JOIN -> lobby.join(this, frame.body());
+            case LEAVE -> lobby.leave(this);
+            default -> send(Frame.of(Order.ERROR, ProtocolError.UNKNOWN_ORDER.name()));
+        }
+    }
+    private static boolean terminal(Frame frame) {
+        if (frame.orderCode() == Order.GAME_OVER.code() || frame.orderCode() == Order.SESSION_CLOSED.code()) {
+            return true;
+        }
+        return frame.orderCode() == Order.ERROR.code()
+                && frame.body().startsWith(ProtocolError.UNSUPPORTED_VERSION.name());
     }
     private void closeSocket() {
         try {
