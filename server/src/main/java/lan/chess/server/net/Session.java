@@ -42,6 +42,7 @@ import lan.chess.server.lobby.ReadyTable;
  */
 public final class Session implements Seat {
     private static final Frame END = new Frame(0, 0, "");
+
     private final UUID sessionId;
     private final String remote;
     private final Socket socket;
@@ -64,6 +65,7 @@ public final class Session implements Seat {
     private final AtomicReference<AbandonCause> pendingAbandon = new AtomicReference<>();
     private final AtomicBoolean confirmed = new AtomicBoolean();
     private ScheduledFuture<?> joinTimer;
+
     private Session(
             Socket socket,
             ServerConfig config,
@@ -81,6 +83,7 @@ public final class Session implements Seat {
         this.reader = Thread.ofPlatform().name("chess-session-" + index).unstarted(this::readLoop);
         this.writer = Thread.ofPlatform().name("chess-writer-" + index).unstarted(this::writeLoop);
     }
+
     public static Session create(
             Socket socket,
             ServerConfig config,
@@ -91,6 +94,7 @@ public final class Session implements Seat {
         socket.setTcpNoDelay(true);
         return new Session(socket, config, codec, lobby, index, onClosed);
     }
+
     public void start() throws IOException {
         writer.start();
         Frame welcome = Frame.of(Order.WELCOME, sessionId.toString());
@@ -101,45 +105,106 @@ public final class Session implements Seat {
         reader.start();
         lobby.armJoin(this);
     }
+
     public UUID sessionId() {
         return sessionId;
     }
+
     public String remote() {
         return remote;
     }
+
     public SeatState state() {
         return state.get();
     }
+
     public boolean compareAndSet(SeatState expected, SeatState update) {
         return state.compareAndSet(expected, update);
     }
+
     public void assignQueue(Alias assignedAlias, TimeControl assignedControl, long assignedArrival) {
         this.alias = assignedAlias;
         this.control = assignedControl;
         this.arrival = assignedArrival;
         this.joinedAtNanos = System.nanoTime();
     }
+
     public void clearControl() {
         this.control = null;
     }
+
     public Alias alias() {
         return alias;
     }
+
     public TimeControl control() {
         return control;
     }
+
     public long arrival() {
         return arrival;
     }
+
     public long joinedAtNanos() {
         return joinedAtNanos;
     }
+
+    public void onTable(Runnable releaseOnce) {
+        this.releaseTable = releaseOnce;
+    }
+
+    public void attachTable(ReadyTable readyTable) {
+        this.table = readyTable;
+        confirmed.set(false);
+    }
+
+    public void attachGame(Game current, Color playing) {
+        this.game = current;
+        this.color = playing;
+        if (pendingAbandon.get() != null) {
+            postAbandon();
+        }
+    }
+
+    public void noteAbandon(AbandonCause cause) {
+        if (!pendingAbandon.compareAndSet(null, cause)) {
+            return;
+        }
+        postAbandon();
+    }
+
+    private void postAbandon() {
+        Game current = game;
+        Color playing = color;
+        AbandonCause cause = pendingAbandon.get();
+        if (current != null && playing != null && cause != null) {
+            current.abandon(playing, cause);
+        }
+    }
+
+    public void beginArchive() {
+        releaseTableOnce();
+        if (!state.compareAndSet(SeatState.IN_GAME, SeatState.ARCHIVING)) {
+            return;
+        }
+        lobby.armArchiveGrace(this);
+    }
+
+    public boolean claimReady() {
+        return confirmed.compareAndSet(false, true);
+    }
+
+    public void clearReady() {
+        confirmed.set(false);
+    }
+
     @Override
     public void send(Frame frame) {
         if (!open.get() || !outbox.offer(frame)) {
             close(null);
         }
     }
+
     public void armJoinTimer(ScheduledExecutorService scheduler, int joinMs) {
         cancelJoinTimer();
         try {
@@ -148,30 +213,50 @@ public final class Session implements Seat {
             // El servidor ya se está parando.
         }
     }
+
     public void cancelJoinTimer() {
         ScheduledFuture<?> timer = joinTimer;
         if (timer != null) {
             timer.cancel(false);
         }
     }
+
     public void close(CloseReason reason) {
         if (!open.compareAndSet(true, false)) {
             return;
         }
-        state.set(SeatState.CLOSED);
-        lobby.detach(this);
-        if (reason != null) {
-            outbox.offer(Frame.of(Order.SESSION_CLOSED, reason.name()));
+        SeatState previous = state.getAndSet(SeatState.CLOSED);
+        cancelJoinTimer();
+        ReadyTable current = table;
+        if (current != null) {
+            current.onClosed(this, reason);
         }
-        outbox.offer(END);
-        closeSocket();
+        if (previous == SeatState.IN_GAME && reason != CloseReason.SERVER_STOPPING) {
+            lobby.unlink(this);
+            noteAbandon(AbandonCause.TCP);
+        } else {
+            lobby.detach(this);
+            releaseTableOnce();
+            if (reason != null) {
+                outbox.offer(Frame.of(Order.SESSION_CLOSED, reason.name()));
+            }
+        }
+        if (!outbox.offer(END)) {
+            writer.interrupt();
+            closeSocket();
+        }
         onClosed.accept(this);
+        Threads.join(writer);
+        closeSocket();
+        Threads.join(reader);
     }
+
     private void expireJoin() {
         if (state.get() == SeatState.CONNECTED) {
             close(CloseReason.JOIN_TIMEOUT);
         }
     }
+
     public void releaseTableOnce() {
         Runnable release = releaseTable;
         releaseTable = null;
@@ -179,6 +264,7 @@ public final class Session implements Seat {
             release.run();
         }
     }
+
     private void writeLoop() {
         boolean handedOff = false;
         try {
@@ -207,6 +293,7 @@ public final class Session implements Seat {
             }
         }
     }
+
     private void readLoop() {
         try (DataInputStream in = new DataInputStream(new BufferedInputStream(socket.getInputStream()))) {
             while (open.get()) {
@@ -222,7 +309,11 @@ public final class Session implements Seat {
             close(null);
         }
     }
+
     private void handle(Frame frame) {
+        if (state.get() == SeatState.ARCHIVING) {
+            return;
+        }
         if (frame.version() != FrameCodec.VERSION) {
             send(Frame.of(Order.ERROR, ProtocolError.UNSUPPORTED_VERSION.name()));
             close(null);
@@ -234,6 +325,12 @@ public final class Session implements Seat {
             return;
         }
         Order order = known.get();
+        if (order == Order.READY && confirmed.get()) {
+            if (state.get() != SeatState.AWAITING_READY) {
+                confirmed.set(false);
+            }
+            return;
+        }
         Optional<ProtocolError> rejection = SeatPermissions.reject(state.get(), order);
         if (rejection.isPresent()) {
             send(Frame.of(Order.ERROR, rejection.get().name()));
@@ -242,9 +339,35 @@ public final class Session implements Seat {
         switch (order) {
             case JOIN -> lobby.join(this, frame.body());
             case LEAVE -> lobby.leave(this);
-            default -> send(Frame.of(Order.ERROR, ProtocolError.UNKNOWN_ORDER.name()));
+            case READY -> {
+                ReadyTable current = table;
+                if (current != null) {
+                    current.ready(this);
+                }
+            }
+            case MOVE -> {
+                Game current = game;
+                Color playing = color;
+                if (current != null && playing != null) {
+                    current.post(playing, frame.body(), System.nanoTime());
+                }
+            }
+            case RESIGN -> inGame(Game::resign);
+            case DRAW_OFFER -> inGame(Game::offer);
+            case DRAW_ACCEPT -> inGame(Game::acceptDraw);
+            case DRAW_DECLINE -> inGame(Game::declineDraw);
+            default -> throw new IllegalStateException(order.name());
         }
     }
+
+    private void inGame(BiConsumer<Game, Color> action) {
+        Game current = game;
+        Color playing = color;
+        if (current != null && playing != null) {
+            action.accept(current, playing);
+        }
+    }
+
     private static boolean terminal(Frame frame) {
         if (frame.orderCode() == Order.GAME_OVER.code() || frame.orderCode() == Order.SESSION_CLOSED.code()) {
             return true;
@@ -252,6 +375,7 @@ public final class Session implements Seat {
         return frame.orderCode() == Order.ERROR.code()
                 && frame.body().startsWith(ProtocolError.UNSUPPORTED_VERSION.name());
     }
+
     private void closeSocket() {
         try {
             socket.close();
@@ -259,6 +383,7 @@ public final class Session implements Seat {
             // El otro hilo ya cerró el socket.
         }
     }
+
     private static String remoteOf(Socket socket) {
         String host = socket.getInetAddress() == null ? "unknown" : socket.getInetAddress().getHostAddress();
         return host + ":" + socket.getPort();
