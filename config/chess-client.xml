@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<chessClient>
+  <server host="127.0.0.1" tcpPort="7000" httpPort="8080"/>
+  <alias>Ana</alias>
+</chessClient>
