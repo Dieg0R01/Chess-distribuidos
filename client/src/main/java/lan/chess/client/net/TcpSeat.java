@@ -26,6 +26,7 @@ import lan.chess.common.protocol.Order;
  */
 public final class TcpSeat implements AutoCloseable {
     private static final Frame END = new Frame(0, 0, "");
+
     private final Socket socket;
     private final FrameCodec codec = new FrameCodec();
     private final LinkedBlockingQueue<Frame> outbox = new LinkedBlockingQueue<>();
@@ -35,14 +36,18 @@ public final class TcpSeat implements AutoCloseable {
     private final AtomicBoolean open = new AtomicBoolean(true);
     private final Thread reader;
     private final Thread writer;
+
     private TcpSeat(Socket socket, Consumer<ServerEvent> events, Executor delivery, Runnable closed) {
         this.socket = socket;
         this.events = events;
         this.delivery = delivery;
         this.closed = closed;
-        this.reader = Thread.ofPlatform().name("chess-client-reader").unstarted(() -> { });
-        this.writer = Thread.ofPlatform().name("chess-client-writer").unstarted(() -> { });
+        this.reader = Thread.ofPlatform().name("chess-client-reader").unstarted(this::readLoop);
+        this.writer = Thread.ofPlatform().name("chess-client-writer").unstarted(this::writeLoop);
+        this.writer.start();
+        this.reader.start();
     }
+
     public static TcpSeat connect(
             String host,
             int port,
@@ -57,12 +62,14 @@ public final class TcpSeat implements AutoCloseable {
         socket.setTcpNoDelay(true);
         return new TcpSeat(socket, events, delivery, closed);
     }
+
     public boolean send(Order order, String body) {
         if (!open.get()) {
             return false;
         }
         return outbox.offer(Frame.of(order, body));
     }
+
     @Override
     public void close() {
         if (!open.compareAndSet(true, false)) {
@@ -78,6 +85,44 @@ public final class TcpSeat implements AutoCloseable {
         closeSocket();
         Threads.join(reader);
     }
+
+    private void writeLoop() {
+        try {
+            DataOutputStream out = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream()));
+            while (true) {
+                Frame frame = outbox.take();
+                if (frame == END) {
+                    out.flush();
+                    break;
+                }
+                codec.write(out, frame);
+                out.flush();
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (IOException ignored) {
+            // El servidor cerró o la parada ya soltó el socket.
+        } finally {
+            close();
+        }
+    }
+
+    private void readLoop() {
+        try (DataInputStream in = new DataInputStream(new BufferedInputStream(socket.getInputStream()))) {
+            while (open.get()) {
+                Frame frame = codec.read(in);
+                ServerEvent event = ServerEvents.parse(frame);
+                delivery.execute(() -> events.accept(event));
+            }
+        } catch (EOFException ignored) {
+            // El servidor cerró su escritura.
+        } catch (IOException | FrameReadException | RuntimeException ignored) {
+            // Marco ilegible, análisis imposible o entrega rechazada.
+        } finally {
+            close();
+        }
+    }
+
     private void closeSocket() {
         try {
             socket.close();
@@ -85,4 +130,5 @@ public final class TcpSeat implements AutoCloseable {
             // El otro hilo ya cerró el socket.
         }
     }
+
 }
