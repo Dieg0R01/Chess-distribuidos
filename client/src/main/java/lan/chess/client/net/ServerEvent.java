@@ -32,9 +32,21 @@ public sealed interface ServerEvent {
     record MatchCancelled(CancelDestination destination) implements ServerEvent {
     }
 
+    record Started(long whiteMs, long blackMs) implements ServerEvent {
+    }
 
+    record SessionClosed(CloseReason reason) implements ServerEvent {
+    }
 
+    record GameOver(UUID gameId, GameResult result, Termination termination) implements ServerEvent {
+    }
 
+    record Moved(String uci, long whiteMs, long blackMs) implements ServerEvent {
+    }
 
+    record DrawOffered() implements ServerEvent {
+    }
 
+    record DrawDeclined() implements ServerEvent {
+    }
 }
