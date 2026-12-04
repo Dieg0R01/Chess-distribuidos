@@ -35,6 +35,7 @@ public final class BoardModel {
     private String pendingUci = "";
     private boolean pending;
     private final List<String> played = new ArrayList<>();
+
     private BoardModel(Color color, long whiteMs, long blackMs, LongSupplier clock) {
         this.color = color;
         this.whiteMs = whiteMs;
@@ -42,14 +43,34 @@ public final class BoardModel {
         this.clock = clock;
         anchor();
     }
+
     public static BoardModel start(Color color, long whiteMs, long blackMs) {
         return start(color, whiteMs, blackMs, System::nanoTime);
     }
+
     static BoardModel start(Color color, long whiteMs, long blackMs, LongSupplier clock) {
         Objects.requireNonNull(color, "color");
         Objects.requireNonNull(clock, "clock");
         return new BoardModel(color, whiteMs, blackMs, clock);
     }
+
+    public boolean preview(String uci) {
+        Objects.requireNonNull(uci, "uci");
+        if (pending || turn() != color) {
+            return false;
+        }
+        Move move = legal(uci);
+        if (move == null || !owns(board.getPiece(move.getFrom()))) {
+            return false;
+        }
+        heldFen = board.getFen();
+        apply(move);
+        pending = true;
+        pendingUci = uci;
+        selected = "";
+        return true;
+    }
+
     public List<String> targets(String square) {
         Objects.requireNonNull(square, "square");
         if (!canMoveFrom(square)) {
@@ -57,6 +78,7 @@ public final class BoardModel {
         }
         return squaresFrom(square);
     }
+
     public List<String> ucis(String from, String to) {
         Objects.requireNonNull(from, "from");
         Objects.requireNonNull(to, "to");
@@ -73,6 +95,65 @@ public final class BoardModel {
         }
         return List.copyOf(found);
     }
+
+    public void rejected() {
+        if (!pending) {
+            return;
+        }
+        board.loadFromFen(heldFen);
+        pending = false;
+        pendingUci = "";
+        heldFen = "";
+        selected = "";
+    }
+
+    public void moved(String uci, long whiteMs, long blackMs) {
+        Objects.requireNonNull(uci, "uci");
+        this.whiteMs = whiteMs;
+        this.blackMs = blackMs;
+        boolean applied = false;
+        if (pending && uci.equals(pendingUci)) {
+            pending = false;
+            pendingUci = "";
+            heldFen = "";
+            applied = true;
+        } else {
+            if (pending) {
+                board.loadFromFen(heldFen);
+                pending = false;
+                pendingUci = "";
+                heldFen = "";
+            }
+            Move move = legal(uci);
+            if (move != null) {
+                apply(move);
+                applied = true;
+            }
+        }
+        if (applied) {
+            played.add(uci);
+        }
+        selected = "";
+        anchor();
+    }
+
+    public void tick() {
+        long elapsedMs = (clock.getAsLong() - anchorNanos) / 1_000_000L;
+        if (elapsedMs < 0) {
+            elapsedMs = 0;
+        }
+        switch (ticking) {
+            case WHITE -> {
+                whiteShown = remaining(whiteMs, elapsedMs);
+                blackShown = blackMs;
+            }
+            case BLACK -> {
+                whiteShown = whiteMs;
+                blackShown = remaining(blackMs, elapsedMs);
+            }
+        }
+    }
+
     public String chosen(String square) {
         Objects.requireNonNull(square, "square");
         if (pending || parse(square) == null) {
@@ -84,6 +165,7 @@ public final class BoardModel {
         select(square);
         return "";
     }
+
     public void select(String square) {
         Objects.requireNonNull(square, "square");
         if (pending || parse(square) == null) {
@@ -99,6 +181,18 @@ public final class BoardModel {
         }
         selected = square;
     }
+
+    public String status() {
+        String turn = switch (turn()) {
+            case WHITE -> "Turno de las blancas";
+            case BLACK -> "Turno de las negras";
+        };
+        if (board.isKingAttacked()) {
+            return "Jaque · " + turn;
+        }
+        return turn;
+    }
+
     public BoardSnapshot snapshot() {
         List<Cell> cells = new ArrayList<>(64);
         for (int row = 0; row < 8; row++) {
@@ -109,24 +203,43 @@ public final class BoardModel {
         }
         return new BoardSnapshot(true, List.copyOf(cells), clock(whiteShown, Color.WHITE), clock(blackShown, Color.BLACK), moves());
     }
+
     private String moves() {
         if (played.isEmpty()) {
             return "";
         }
         return Pgn.sanLine(played);
     }
+
     private void anchor() {
         anchorNanos = clock.getAsLong();
         ticking = turn();
         whiteShown = whiteMs;
         blackShown = blackMs;
     }
+
     private static long remaining(long official, long elapsedMs) {
         if (elapsedMs >= official) {
             return 0;
         }
         return official - elapsedMs;
     }
+
+    private void apply(Move move) {
+        if (!board.doMove(move)) {
+            throw new IllegalStateException("jugada legal rechazada por chesslib: " + move);
+        }
+    }
+
+    private Move legal(String uci) {
+        for (Move move : board.legalMoves()) {
+            if (move.toString().equals(uci)) {
+                return move;
+            }
+        }
+        return null;
+    }
+
     private List<String> squaresFrom(String square) {
         String from = square.toUpperCase(Locale.ROOT);
         List<String> targets = new ArrayList<>();
@@ -141,9 +254,11 @@ public final class BoardModel {
         }
         return List.copyOf(targets);
     }
+
     private boolean canMoveFrom(String square) {
         return !pending && parse(square) != null && turn() == color && owns(pieceAt(square));
     }
+
     private String squareAt(int column, int row) {
         int file = switch (color) {
             case WHITE -> column;
@@ -155,6 +270,7 @@ public final class BoardModel {
         };
         return "" + (char) ('a' + file) + (char) ('1' + rank);
     }
+
     private Piece pieceAt(String square) {
         Square parsed = parse(square);
         if (parsed == null) {
@@ -162,6 +278,7 @@ public final class BoardModel {
         }
         return board.getPiece(parsed);
     }
+
     private boolean owns(Piece piece) {
         if (piece == Piece.NONE) {
             return false;
@@ -171,18 +288,22 @@ public final class BoardModel {
             case BLACK -> piece.getPieceSide() == Side.BLACK;
         };
     }
+
     public Color sideToMove() {
         return turn();
     }
+
     public boolean pending() {
         return pending;
     }
+
     private Color turn() {
         return switch (board.getSideToMove()) {
             case WHITE -> Color.WHITE;
             case BLACK -> Color.BLACK;
         };
     }
+
     private String clock(long ms, Color side) {
         String label = switch (side) {
             case WHITE -> "Blancas ";
@@ -194,6 +315,7 @@ public final class BoardModel {
         }
         return text;
     }
+
     private static String format(long ms) {
         if (ms < 0) {
             ms = 0;
@@ -208,6 +330,7 @@ public final class BoardModel {
         long rest = seconds % 60;
         return minutes + ":" + (rest < 10 ? "0" : "") + rest;
     }
+
     private static String code(Piece piece) {
         return switch (piece) {
             case NONE -> "";
@@ -225,6 +348,7 @@ public final class BoardModel {
             case BLACK_KING -> "bK";
         };
     }
+
     private static Square parse(String square) {
         if (square.length() != 2) {
             return null;
