@@ -1,0 +1,8 @@
+Chess Alpha
+Autor: Eric Bentzen
+
+"Chess Alpha" is free for personal non commercial use.
+If distributed please include all files.
+
+Estos SVG (piece/alpha/alpha/) son el set Alpha de Eric Bentzen.
+Se usan en un trabajo académico, sin uso comercial.
