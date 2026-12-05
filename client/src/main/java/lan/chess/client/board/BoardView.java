@@ -24,6 +24,7 @@ public final class BoardView {
     private static final double SIZE = 52;
     private static final Color LIGHT = Color.web("#f0d9b5");
     private static final Color DARK = Color.web("#b58863");
+
     private final Label whiteClock = new Label();
     private final Label blackClock = new Label();
     private final GridPane grid = new GridPane();
@@ -33,20 +34,35 @@ public final class BoardView {
     private Runnable onTick = () -> {
     };
     private Timeline clocks;
+
     public BoardView() {
         HBox clocks = new HBox(16, whiteClock, blackClock);
         root = new VBox(8, clocks, grid);
     }
+
     public Node node() {
         return root;
     }
+
     public void setOnSelect(Consumer<String> onSelect) {
         this.onSelect = onSelect;
     }
+
+    public void setOnTick(Runnable onTick) {
+        this.onTick = onTick;
+    }
+
     public void showClocks(String white, String black) {
         whiteClock.setText(white);
         blackClock.setText(black);
     }
+
+    public void stopClocks() {
+        if (clocks != null) {
+            clocks.stop();
+        }
+    }
+
     public void render(BoardSnapshot snap) {
         showClocks(snap.whiteClock(), snap.blackClock());
         grid.getChildren().clear();
@@ -54,6 +70,7 @@ public final class BoardView {
             stopClocks();
             return;
         }
+        startClocks();
         for (int row = 0; row < 8; row++) {
             grid.add(label(snap.cells().get(row * 8).square().substring(1)), 0, row);
             for (int column = 0; column < 8; column++) {
@@ -64,6 +81,7 @@ public final class BoardView {
             grid.add(label(snap.cells().get(56 + column).square().substring(0, 1)), column + 1, 8);
         }
     }
+
     private StackPane cell(Cell cell, int column, int row) {
         boolean light = (column + row) % 2 == 0;
         Rectangle background = new Rectangle(SIZE, SIZE, light ? LIGHT : DARK);
@@ -81,9 +99,21 @@ public final class BoardView {
         pane.setOnMouseClicked(event -> onSelect.accept(cell.square()));
         return pane;
     }
+
+    private void startClocks() {
+        if (clocks == null) {
+            clocks = new Timeline(new KeyFrame(Duration.millis(100), event -> onTick.run()));
+            clocks.setCycleCount(Animation.INDEFINITE);
+        }
+        if (clocks.getStatus() != Animation.Status.RUNNING) {
+            clocks.play();
+        }
+    }
+
     private static Label label(String value) {
         Label text = new Label(value);
         text.setTextFill(Color.web("#333333"));
         return text;
     }
+
 }
