@@ -1,0 +1,135 @@
+package lan.chess.client;
+
+import java.util.List;
+import java.util.Optional;
+
+import javafx.application.Platform;
+import javafx.geometry.Insets;
+import javafx.scene.Node;
+import javafx.scene.Scene;
+import javafx.scene.control.Alert;
+import javafx.scene.control.Button;
+import javafx.scene.control.ButtonType;
+import javafx.scene.control.Label;
+import javafx.scene.control.RadioButton;
+import javafx.scene.control.TextField;
+import javafx.scene.control.Toggle;
+import javafx.scene.control.ToggleGroup;
+import javafx.scene.layout.HBox;
+import javafx.scene.layout.VBox;
+import javafx.scene.paint.Color;
+import javafx.stage.Stage;
+
+import lan.chess.client.SalaSnapshot.Phase;
+import lan.chess.client.board.BoardSnapshot;
+import lan.chess.client.board.BoardSnapshot.Cell;
+import lan.chess.client.board.BoardView;
+import lan.chess.client.board.Promotion;
+import lan.chess.client.board.PromotionDialog;
+import lan.chess.client.config.ClientConfig;
+import lan.chess.common.domain.TimeControl;
+
+/**
+ * Vista Sala. Pinta el estado y deja el TCP fuera del hilo de JavaFX.
+ */
+public final class SalaView {
+    private final TextField alias = new TextField();
+    private final ToggleGroup rhythms = new ToggleGroup();
+    private final Button search = new Button("Buscar partida");
+    private final Button leave = new Button("Salir de la cola");
+    private final Button ready = new Button("Estoy listo");
+    private final Button resign = new Button("Rendirse");
+    private final Button offer = new Button("Ofrecer tablas");
+    private final Button accept = new Button("Aceptar");
+    private final Button decline = new Button("Rechazar");
+    private final Button again = new Button("Nueva partida");
+    private final Button back = new Button("Volver a la sala");
+    private final HBox actions = new HBox(8);
+    private final HBox answer = new HBox(8);
+    private final HBox finishedBar = new HBox(8);
+    private final TextField uci = new TextField();
+    private final HBox uciRow = new HBox(8);
+    private final Label status = new Label();
+    private final Label moveList = new Label();
+    private final Label connectionError = errorLabel();
+    private final Label aliasError = errorLabel();
+    private final Label controlError = errorLabel();
+    private final Label notice = errorLabel();
+    private final HBox rhythmRow = new HBox(8);
+    private final VBox lobby = new VBox(10);
+    private final BoardView board = new BoardView();
+    private Stage stage;
+    private SalaSession session;
+    private SalaSnapshot shown;
+    private SalaView() {
+    }
+    public static void show(Stage stage, ClientConfig config) {
+        SalaView view = new SalaView();
+        view.stage = stage;
+        view.alias.setText(config.alias());
+        view.rhythmRow.getChildren().add(new Label("Ritmo"));
+        for (TimeControl control : TimeControl.values()) {
+            RadioButton button = new RadioButton(control.name());
+            button.setToggleGroup(view.rhythms);
+            button.setUserData(control);
+            button.setSelected(control == TimeControl.BLITZ_3_2);
+            view.rhythmRow.getChildren().add(button);
+        }
+        view.search.setOnAction(event -> view.search());
+        view.leave.setOnAction(event -> view.session.leave());
+        view.ready.setOnAction(event -> view.session.ready());
+        view.lobby.getChildren().addAll(
+                new HBox(8, new Label("Alias"), view.alias, view.aliasError),
+                view.rhythmRow,
+                view.controlError,
+                new HBox(8, view.search, view.leave, view.ready));
+        VBox root = new VBox(10,
+                new Label("Sala"),
+                new Label(config.host() + " · TCP " + config.tcpPort() + " · HTTP " + config.httpPort()),
+                view.lobby,
+                view.status,
+                view.notice,
+                view.connectionError);
+        root.setPadding(new Insets(16));
+        view.session = SalaSession.open(config, Platform::runLater, view::render);
+        view.render(view.session.current());
+        stage.setTitle("Sala");
+        stage.setScene(new Scene(root, 520, 680));
+        stage.setOnCloseRequest(event -> Thread.ofPlatform().name("chess-client-stop").start(view.session::close));
+        stage.show();
+    }
+    private void search() {
+        Toggle selected = rhythms.getSelectedToggle();
+        TimeControl control = selected == null ? TimeControl.BLITZ_3_2 : (TimeControl) selected.getUserData();
+        session.search(alias.getText(), control);
+    }
+    private void render(SalaSnapshot snap) {
+        shown = snap;
+        text(status, snap.status());
+        text(connectionError, snap.connectionError());
+        text(aliasError, snap.aliasError());
+        text(controlError, snap.controlError());
+        text(notice, snap.notice());
+        alias.setDisable(!snap.searchEnabled());
+        search.setDisable(!snap.searchEnabled());
+        leave.setDisable(!snap.leaveEnabled());
+        ready.setDisable(!snap.readyEnabled());
+        for (Node node : rhythmRow.getChildren()) {
+            if (node instanceof RadioButton button) {
+                button.setDisable(!snap.searchEnabled());
+            }
+        }
+    }
+    private static void text(Label label, String value) {
+        label.setText(value);
+        label.setVisible(!value.isEmpty());
+        label.setManaged(!value.isEmpty());
+    }
+    private static Label errorLabel() {
+        Label label = new Label();
+        label.setTextFill(Color.DARKRED);
+        label.setVisible(false);
+        label.setManaged(false);
+        return label;
+    }
+}
