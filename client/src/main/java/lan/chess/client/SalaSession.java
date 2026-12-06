@@ -124,6 +124,16 @@ public final class SalaSession implements AutoCloseable {
         }
         signal();
     }
+    public void ready() {
+        synchronized (gate) {
+            if (disposed || phase != Phase.READY || seat == null || readySent) {
+                return;
+            }
+            readySent = true;
+            seat.send(Order.READY, "");
+        }
+        signal();
+    }
     @Override
     public void close() {
         TcpSeat current;
@@ -190,6 +200,22 @@ public final class SalaSession implements AutoCloseable {
                 case ServerEvent.Welcome welcome -> welcome(welcome);
                 case ServerEvent.Joined joined -> joined(joined);
                 case ServerEvent.Failed failed -> failed(failed);
+                case ServerEvent.SessionClosed closed -> {
+                    dropSeat = seat;
+                    seat = null;
+                    welcomeSeen = false;
+                    joinSent = false;
+                    phase = Phase.LOBBY;
+                    position = 0;
+                    board = null;
+                    clearDraw();
+                    clearResult();
+                    connectionError = "";
+                }
+                case ServerEvent.Paired paired -> paired(paired);
+                case ServerEvent.MatchReady ready -> matchReady(ready);
+                case ServerEvent.MatchCancelled cancelled -> cancelled(cancelled);
+                case ServerEvent.Started started -> started(started);
                 default -> {
                 }
             }
@@ -233,6 +259,38 @@ public final class SalaSession implements AutoCloseable {
         controlError = "";
         notice = "";
         connectionError = "";
+    }
+    private void paired(ServerEvent.Paired paired) {
+        phase = Phase.PAIRED;
+        opponent = paired.opponent();
+        playing = paired.color();
+        banner = "";
+        readySent = false;
+    }
+    private void matchReady(ServerEvent.MatchReady ready) {
+        phase = Phase.READY;
+        opponent = ready.opponent();
+        playing = ready.color();
+        banner = "";
+        readySent = false;
+    }
+    private void cancelled(ServerEvent.MatchCancelled cancelled) {
+        readySent = false;
+        switch (cancelled.destination()) {
+            case QUEUED -> {
+                phase = Phase.QUEUED;
+                banner = "Vuelves a la cola";
+            }
+        }
+    }
+    private void started(ServerEvent.Started started) {
+        board = BoardModel.start(playing, started.whiteMs(), started.blackMs());
+        phase = Phase.PLAYING;
+        banner = "";
+        notice = "";
+        readySent = false;
+        clearDraw();
+        clearResult();
     }
     private void failed(ServerEvent.Failed failed) {
         switch (failed.code()) {
