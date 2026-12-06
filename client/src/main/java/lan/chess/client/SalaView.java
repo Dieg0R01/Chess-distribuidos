@@ -78,6 +78,16 @@ public final class SalaView {
         view.search.setOnAction(event -> view.search());
         view.leave.setOnAction(event -> view.session.leave());
         view.ready.setOnAction(event -> view.session.ready());
+        view.moveList.setWrapText(true);
+        view.moveList.setMaxWidth(480);
+        view.uci.setPromptText("e2e4");
+        view.uci.setPrefColumnCount(6);
+        view.uci.setOnAction(event -> view.submitUci());
+        Button playUci = new Button("Jugar");
+        playUci.setOnAction(event -> view.submitUci());
+        view.uciRow.getChildren().addAll(new Label("UCI"), view.uci, playUci);
+        view.uciRow.setVisible(false);
+        view.uciRow.setManaged(false);
         view.lobby.getChildren().addAll(
                 new HBox(8, new Label("Alias"), view.alias, view.aliasError),
                 view.rhythmRow,
@@ -87,11 +97,18 @@ public final class SalaView {
                 new Label("Sala"),
                 new Label(config.host() + " · TCP " + config.tcpPort() + " · HTTP " + config.httpPort()),
                 view.lobby,
+                view.board.node(),
+                view.uciRow,
+                view.moveList,
                 view.status,
                 view.notice,
                 view.connectionError);
         root.setPadding(new Insets(16));
+        view.board.node().setVisible(false);
+        view.board.node().setManaged(false);
         view.session = SalaSession.open(config, Platform::runLater, view::render);
+        view.board.setOnSelect(view::clicked);
+        view.board.setOnTick(view::tickClocks);
         view.render(view.session.current());
         stage.setTitle("Sala");
         stage.setScene(new Scene(root, 520, 680));
@@ -103,8 +120,48 @@ public final class SalaView {
         TimeControl control = selected == null ? TimeControl.BLITZ_3_2 : (TimeControl) selected.getUserData();
         session.search(alias.getText(), control);
     }
+    private void tickClocks() {
+        session.tick();
+        BoardSnapshot clocks = session.current().board();
+        if (clocks.visible()) {
+            board.showClocks(clocks.whiteClock(), clocks.blackClock());
+        }
+    }
+    private void submitUci() {
+        if (session.type(uci.getText())) {
+            uci.clear();
+            uci.setStyle("");
+            return;
+        }
+        uci.setStyle("-fx-border-color: #c62828; -fx-border-width: 2;");
+    }
+    private void clicked(String square) {
+        String from = session.choose(square);
+        if (!from.isEmpty()) {
+            move(from, square);
+        }
+    }
+    private void move(String from, String to) {
+        List<String> ucis = session.ucis(from, to);
+        if (ucis.size() == 1) {
+            session.play(ucis.get(0));
+            return;
+        }
+        if (ucis.isEmpty()) {
+            return;
+        }
+        boolean white = piece(shown, from).startsWith("w");
+        Optional<Promotion> choice = PromotionDialog.ask(stage, white);
+        if (choice.isEmpty()) {
+            return;
+        }
+        session.play(choice.get().uci(from, to));
+    }
     private void render(SalaSnapshot snap) {
         shown = snap;
+        boolean playing = snap.board().visible();
+        boolean finished = snap.phase() == Phase.FINISHED;
+        text(moveList, snap.board().moves());
         text(status, snap.status());
         text(connectionError, snap.connectionError());
         text(aliasError, snap.aliasError());
@@ -119,6 +176,50 @@ public final class SalaView {
                 button.setDisable(!snap.searchEnabled());
             }
         }
+        lobby.setVisible(!playing);
+        lobby.setManaged(!playing);
+        board.node().setVisible(playing);
+        board.node().setManaged(playing);
+        resign.setDisable(!snap.resignEnabled());
+        offer.setDisable(!snap.offerEnabled());
+        actions.setVisible(playing && !finished);
+        actions.setManaged(playing && !finished);
+        uciRow.setVisible(playing && !finished);
+        uciRow.setManaged(playing && !finished);
+        if (!playing || finished) {
+            uci.clear();
+            uci.setStyle("");
+        }
+        answer.setVisible(playing && !finished && snap.drawOffered());
+        answer.setManaged(playing && !finished && snap.drawOffered());
+        finishedBar.setVisible(finished);
+        finishedBar.setManaged(finished);
+        if (playing) {
+            board.render(snap.board());
+        }
+        if (!playing || finished) {
+            board.stopClocks();
+        }
+        if (stage != null) {
+            String title = "Sala";
+            if (finished) {
+                title = "Resultado";
+            } else if (playing) {
+                title = "Partida";
+            }
+            stage.setTitle(title);
+        }
+    }
+    private static String piece(SalaSnapshot snap, String square) {
+        if (snap == null) {
+            return "";
+        }
+        for (Cell cell : snap.board().cells()) {
+            if (square.equals(cell.square())) {
+                return cell.piece();
+            }
+        }
+        return "";
     }
     private static void text(Label label, String value) {
         label.setText(value);
