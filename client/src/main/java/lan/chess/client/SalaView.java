@@ -61,8 +61,10 @@ public final class SalaView {
     private Stage stage;
     private SalaSession session;
     private SalaSnapshot shown;
+
     private SalaView() {
     }
+
     public static void show(Stage stage, ClientConfig config) {
         SalaView view = new SalaView();
         view.stage = stage;
@@ -78,6 +80,21 @@ public final class SalaView {
         view.search.setOnAction(event -> view.search());
         view.leave.setOnAction(event -> view.session.leave());
         view.ready.setOnAction(event -> view.session.ready());
+        view.resign.setOnAction(event -> view.confirmResign());
+        view.offer.setOnAction(event -> view.session.offerDraw());
+        view.accept.setOnAction(event -> view.session.acceptDraw());
+        view.decline.setOnAction(event -> view.session.declineDraw());
+        view.again.setOnAction(event -> view.start(view.session::newGame));
+        view.back.setOnAction(event -> view.start(view.session::backToLobby));
+        view.actions.getChildren().addAll(view.resign, view.offer);
+        view.answer.getChildren().addAll(new Label("Oferta de tablas"), view.accept, view.decline);
+        view.finishedBar.getChildren().addAll(view.again, view.back);
+        view.actions.setVisible(false);
+        view.actions.setManaged(false);
+        view.answer.setVisible(false);
+        view.answer.setManaged(false);
+        view.finishedBar.setVisible(false);
+        view.finishedBar.setManaged(false);
         view.moveList.setWrapText(true);
         view.moveList.setMaxWidth(480);
         view.uci.setPromptText("e2e4");
@@ -100,6 +117,9 @@ public final class SalaView {
                 view.board.node(),
                 view.uciRow,
                 view.moveList,
+                view.actions,
+                view.answer,
+                view.finishedBar,
                 view.status,
                 view.notice,
                 view.connectionError);
@@ -115,11 +135,32 @@ public final class SalaView {
         stage.setOnCloseRequest(event -> Thread.ofPlatform().name("chess-client-stop").start(view.session::close));
         stage.show();
     }
+
     private void search() {
         Toggle selected = rhythms.getSelectedToggle();
         TimeControl control = selected == null ? TimeControl.BLITZ_3_2 : (TimeControl) selected.getUserData();
         session.search(alias.getText(), control);
     }
+
+    private void start(Runnable action) {
+        Thread.ofPlatform().name("chess-client-next").start(action);
+    }
+
+    private void confirmResign() {
+        Alert alert = new Alert(Alert.AlertType.CONFIRMATION);
+        alert.setTitle("Rendirse");
+        alert.setHeaderText(null);
+        alert.setContentText("¿Seguro que quieres rendirte?");
+        alert.getButtonTypes().setAll(ButtonType.OK, ButtonType.CANCEL);
+        if (stage != null) {
+            alert.initOwner(stage);
+        }
+        Optional<ButtonType> choice = alert.showAndWait();
+        if (choice.isPresent() && choice.get() == ButtonType.OK) {
+            session.resign();
+        }
+    }
+
     private void tickClocks() {
         session.tick();
         BoardSnapshot clocks = session.current().board();
@@ -127,6 +168,7 @@ public final class SalaView {
             board.showClocks(clocks.whiteClock(), clocks.blackClock());
         }
     }
+
     private void submitUci() {
         if (session.type(uci.getText())) {
             uci.clear();
@@ -135,12 +177,14 @@ public final class SalaView {
         }
         uci.setStyle("-fx-border-color: #c62828; -fx-border-width: 2;");
     }
+
     private void clicked(String square) {
         String from = session.choose(square);
         if (!from.isEmpty()) {
             move(from, square);
         }
     }
+
     private void move(String from, String to) {
         List<String> ucis = session.ucis(from, to);
         if (ucis.size() == 1) {
@@ -157,6 +201,7 @@ public final class SalaView {
         }
         session.play(choice.get().uci(from, to));
     }
+
     private void render(SalaSnapshot snap) {
         shown = snap;
         boolean playing = snap.board().visible();
@@ -210,6 +255,7 @@ public final class SalaView {
             stage.setTitle(title);
         }
     }
+
     private static String piece(SalaSnapshot snap, String square) {
         if (snap == null) {
             return "";
@@ -221,11 +267,13 @@ public final class SalaView {
         }
         return "";
     }
+
     private static void text(Label label, String value) {
         label.setText(value);
         label.setVisible(!value.isEmpty());
         label.setManaged(!value.isEmpty());
     }
+
     private static Label errorLabel() {
         Label label = new Label();
         label.setTextFill(Color.DARKRED);
