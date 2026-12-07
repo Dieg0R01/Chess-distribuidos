@@ -134,6 +134,76 @@ public final class SalaSession implements AutoCloseable {
         }
         signal();
     }
+    public void select(String square) {
+        synchronized (gate) {
+            if (disposed || phase != Phase.PLAYING || board == null) {
+                return;
+            }
+            board.select(square);
+        }
+        signal();
+    }
+    public String choose(String square) {
+        Objects.requireNonNull(square, "square");
+        String origin;
+        synchronized (gate) {
+            if (disposed || phase != Phase.PLAYING || board == null) {
+                return "";
+            }
+            origin = board.chosen(square);
+        }
+        if (origin.isEmpty()) {
+            signal();
+        }
+        return origin;
+    }
+    public List<String> targets(String square) {
+        Objects.requireNonNull(square, "square");
+        synchronized (gate) {
+            if (disposed || phase != Phase.PLAYING || board == null) {
+                return List.of();
+            }
+            return board.targets(square);
+        }
+    }
+    public List<String> ucis(String from, String to) {
+        Objects.requireNonNull(from, "from");
+        Objects.requireNonNull(to, "to");
+        synchronized (gate) {
+            if (disposed || phase != Phase.PLAYING || board == null) {
+                return List.of();
+            }
+            return board.ucis(from, to);
+        }
+    }
+    public void play(String uci) {
+        Objects.requireNonNull(uci, "uci");
+        if (sendMove(uci)) {
+            signal();
+        }
+    }
+    public boolean type(String text) {
+        Objects.requireNonNull(text, "text");
+        if (!sendMove(text.trim().toLowerCase(Locale.ROOT))) {
+            return false;
+        }
+        signal();
+        return true;
+    }
+    private boolean sendMove(String uci) {
+        synchronized (gate) {
+            if (disposed || phase != Phase.PLAYING || board == null || seat == null) {
+                return false;
+            }
+            if (!board.preview(uci)) {
+                return false;
+            }
+            incomingOffer = false;
+            declined = false;
+            seat.send(Order.MOVE, uci);
+            return true;
+        }
+    }
     @Override
     public void close() {
         TcpSeat current;
@@ -216,6 +286,7 @@ public final class SalaSession implements AutoCloseable {
                 case ServerEvent.MatchReady ready -> matchReady(ready);
                 case ServerEvent.MatchCancelled cancelled -> cancelled(cancelled);
                 case ServerEvent.Started started -> started(started);
+                case ServerEvent.Moved moved -> moved(moved);
                 default -> {
                 }
             }
@@ -291,6 +362,15 @@ public final class SalaSession implements AutoCloseable {
         readySent = false;
         clearDraw();
         clearResult();
+    }
+    private void moved(ServerEvent.Moved moved) {
+        if (board == null) {
+            return;
+        }
+        board.moved(moved.uci(), moved.whiteMs(), moved.blackMs());
+        notice = "";
+        incomingOffer = false;
+        offerReady = board.sideToMove() != playing;
     }
     private void failed(ServerEvent.Failed failed) {
         switch (failed.code()) {
