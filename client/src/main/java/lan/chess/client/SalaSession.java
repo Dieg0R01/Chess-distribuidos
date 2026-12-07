@@ -204,6 +204,49 @@ public final class SalaSession implements AutoCloseable {
             return true;
         }
     }
+    public void resign() {
+        synchronized (gate) {
+            if (disposed || phase != Phase.PLAYING || seat == null) {
+                return;
+            }
+            seat.send(Order.RESIGN, "");
+        }
+        signal();
+    }
+    public void offerDraw() {
+        synchronized (gate) {
+            if (disposed || phase != Phase.PLAYING || seat == null || board == null || !offerReady || board.pending()) {
+                return;
+            }
+            offerReady = false;
+            seat.send(Order.DRAW_OFFER, "");
+        }
+        signal();
+    }
+    public void acceptDraw() {
+        answerDraw(Order.DRAW_ACCEPT);
+    }
+    public void declineDraw() {
+        answerDraw(Order.DRAW_DECLINE);
+    }
+    private void answerDraw(Order order) {
+        synchronized (gate) {
+            if (disposed || phase != Phase.PLAYING || seat == null || !incomingOffer) {
+                return;
+            }
+            incomingOffer = false;
+            seat.send(order, "");
+        }
+        signal();
+    }
+    public void tick() {
+        synchronized (gate) {
+            if (disposed || phase != Phase.PLAYING || board == null) {
+                return;
+            }
+            board.tick();
+        }
+    }
     @Override
     public void close() {
         TcpSeat current;
@@ -287,6 +330,8 @@ public final class SalaSession implements AutoCloseable {
                 case ServerEvent.MatchCancelled cancelled -> cancelled(cancelled);
                 case ServerEvent.Started started -> started(started);
                 case ServerEvent.Moved moved -> moved(moved);
+                case ServerEvent.DrawOffered offered -> drawOffered(offered);
+                case ServerEvent.DrawDeclined declinedEvent -> drawDeclined(declinedEvent);
                 default -> {
                 }
             }
@@ -371,6 +416,16 @@ public final class SalaSession implements AutoCloseable {
         notice = "";
         incomingOffer = false;
         offerReady = board.sideToMove() != playing;
+    }
+    private void drawOffered(ServerEvent.DrawOffered offered) {
+        Objects.requireNonNull(offered);
+        incomingOffer = true;
+        declined = false;
+    }
+    private void drawDeclined(ServerEvent.DrawDeclined declinedEvent) {
+        Objects.requireNonNull(declinedEvent);
+        declined = true;
+        incomingOffer = false;
     }
     private void failed(ServerEvent.Failed failed) {
         switch (failed.code()) {
