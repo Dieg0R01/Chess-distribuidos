@@ -56,6 +56,7 @@ public final class SalaSession implements AutoCloseable {
     private boolean welcomeSeen;
     private boolean joinSent;
     private boolean disposed;
+
     private SalaSession(ClientConfig config, Executor delivery, Consumer<SalaSnapshot> listener, SeatOpener opener) {
         this.config = config;
         this.delivery = delivery;
@@ -63,6 +64,7 @@ public final class SalaSession implements AutoCloseable {
         this.opener = opener;
         this.io = Executors.newSingleThreadExecutor(task -> thread("chess-client-io", task));
     }
+
     public static SalaSession open(ClientConfig config, Executor delivery, Consumer<SalaSnapshot> listener) {
         Objects.requireNonNull(config, "config");
         Objects.requireNonNull(delivery, "delivery");
@@ -73,6 +75,7 @@ public final class SalaSession implements AutoCloseable {
         box[0] = session;
         return session;
     }
+
     static SalaSession open(ClientConfig config, Executor delivery, Consumer<SalaSnapshot> listener, SeatOpener opener) {
         Objects.requireNonNull(config, "config");
         Objects.requireNonNull(delivery, "delivery");
@@ -80,11 +83,13 @@ public final class SalaSession implements AutoCloseable {
         Objects.requireNonNull(opener, "opener");
         return new SalaSession(config, delivery, listener, opener);
     }
+
     public SalaSnapshot current() {
         synchronized (gate) {
             return snapshot();
         }
     }
+
     public void search(String alias, TimeControl control) {
         Objects.requireNonNull(control, "control");
         Optional<Alias> parsed = Alias.parse(alias);
@@ -113,6 +118,7 @@ public final class SalaSession implements AutoCloseable {
             io.execute(this::openOrJoin);
         }
     }
+
     public void leave() {
         synchronized (gate) {
             if (disposed || phase != Phase.QUEUED || seat == null) {
@@ -124,6 +130,7 @@ public final class SalaSession implements AutoCloseable {
         }
         signal();
     }
+
     public void ready() {
         synchronized (gate) {
             if (disposed || phase != Phase.READY || seat == null || readySent) {
@@ -134,6 +141,7 @@ public final class SalaSession implements AutoCloseable {
         }
         signal();
     }
+
     public void select(String square) {
         synchronized (gate) {
             if (disposed || phase != Phase.PLAYING || board == null) {
@@ -143,6 +151,7 @@ public final class SalaSession implements AutoCloseable {
         }
         signal();
     }
+
     public String choose(String square) {
         Objects.requireNonNull(square, "square");
         String origin;
@@ -157,6 +166,7 @@ public final class SalaSession implements AutoCloseable {
         }
         return origin;
     }
+
     public List<String> targets(String square) {
         Objects.requireNonNull(square, "square");
         synchronized (gate) {
@@ -166,6 +176,7 @@ public final class SalaSession implements AutoCloseable {
             return board.targets(square);
         }
     }
+
     public List<String> ucis(String from, String to) {
         Objects.requireNonNull(from, "from");
         Objects.requireNonNull(to, "to");
@@ -176,12 +187,14 @@ public final class SalaSession implements AutoCloseable {
             return board.ucis(from, to);
         }
     }
+
     public void play(String uci) {
         Objects.requireNonNull(uci, "uci");
         if (sendMove(uci)) {
             signal();
         }
     }
+
     public boolean type(String text) {
         Objects.requireNonNull(text, "text");
         if (!sendMove(text.trim().toLowerCase(Locale.ROOT))) {
@@ -190,6 +203,7 @@ public final class SalaSession implements AutoCloseable {
         signal();
         return true;
     }
+
     private boolean sendMove(String uci) {
         synchronized (gate) {
             if (disposed || phase != Phase.PLAYING || board == null || seat == null) {
@@ -204,6 +218,7 @@ public final class SalaSession implements AutoCloseable {
             return true;
         }
     }
+
     public void resign() {
         synchronized (gate) {
             if (disposed || phase != Phase.PLAYING || seat == null) {
@@ -213,6 +228,7 @@ public final class SalaSession implements AutoCloseable {
         }
         signal();
     }
+
     public void offerDraw() {
         synchronized (gate) {
             if (disposed || phase != Phase.PLAYING || seat == null || board == null || !offerReady || board.pending()) {
@@ -223,12 +239,15 @@ public final class SalaSession implements AutoCloseable {
         }
         signal();
     }
+
     public void acceptDraw() {
         answerDraw(Order.DRAW_ACCEPT);
     }
+
     public void declineDraw() {
         answerDraw(Order.DRAW_DECLINE);
     }
+
     private void answerDraw(Order order) {
         synchronized (gate) {
             if (disposed || phase != Phase.PLAYING || seat == null || !incomingOffer) {
@@ -239,6 +258,17 @@ public final class SalaSession implements AutoCloseable {
         }
         signal();
     }
+
+    public void newGame() {
+        if (release(Phase.CONNECTING)) {
+            io.execute(this::openOrJoin);
+        }
+    }
+
+    public void backToLobby() {
+        release(Phase.LOBBY);
+    }
+
     public void tick() {
         synchronized (gate) {
             if (disposed || phase != Phase.PLAYING || board == null) {
@@ -247,6 +277,7 @@ public final class SalaSession implements AutoCloseable {
             board.tick();
         }
     }
+
     @Override
     public void close() {
         TcpSeat current;
@@ -264,6 +295,7 @@ public final class SalaSession implements AutoCloseable {
         }
         await(io);
     }
+
     private void openOrJoin() {
         TcpSeat stray = null;
         try {
@@ -303,6 +335,7 @@ public final class SalaSession implements AutoCloseable {
             stray.close();
         }
     }
+
     private void onEvent(ServerEvent event) {
         TcpSeat dropSeat = null;
         synchronized (gate) {
@@ -329,11 +362,10 @@ public final class SalaSession implements AutoCloseable {
                 case ServerEvent.MatchReady ready -> matchReady(ready);
                 case ServerEvent.MatchCancelled cancelled -> cancelled(cancelled);
                 case ServerEvent.Started started -> started(started);
+                case ServerEvent.GameOver over -> finished(over);
                 case ServerEvent.Moved moved -> moved(moved);
                 case ServerEvent.DrawOffered offered -> drawOffered(offered);
                 case ServerEvent.DrawDeclined declinedEvent -> drawDeclined(declinedEvent);
-                default -> {
-                }
             }
         }
         if (dropSeat != null) {
@@ -341,6 +373,7 @@ public final class SalaSession implements AutoCloseable {
         }
         signal();
     }
+
     private void onSeatClosed() {
         synchronized (gate) {
             if (disposed || seat == null) {
@@ -360,6 +393,7 @@ public final class SalaSession implements AutoCloseable {
         }
         signal();
     }
+
     private void welcome(ServerEvent.Welcome welcome) {
         welcomeSeen = true;
         if (phase == Phase.CONNECTING && seat != null && !joinSent) {
@@ -367,6 +401,7 @@ public final class SalaSession implements AutoCloseable {
             seat.send(Order.JOIN, joinBody());
         }
     }
+
     private void joined(ServerEvent.Joined joined) {
         phase = Phase.QUEUED;
         position = joined.position();
@@ -376,6 +411,7 @@ public final class SalaSession implements AutoCloseable {
         notice = "";
         connectionError = "";
     }
+
     private void paired(ServerEvent.Paired paired) {
         phase = Phase.PAIRED;
         opponent = paired.opponent();
@@ -383,6 +419,7 @@ public final class SalaSession implements AutoCloseable {
         banner = "";
         readySent = false;
     }
+
     private void matchReady(ServerEvent.MatchReady ready) {
         phase = Phase.READY;
         opponent = ready.opponent();
@@ -390,6 +427,7 @@ public final class SalaSession implements AutoCloseable {
         banner = "";
         readySent = false;
     }
+
     private void cancelled(ServerEvent.MatchCancelled cancelled) {
         readySent = false;
         switch (cancelled.destination()) {
@@ -399,6 +437,7 @@ public final class SalaSession implements AutoCloseable {
             }
         }
     }
+
     private void started(ServerEvent.Started started) {
         board = BoardModel.start(playing, started.whiteMs(), started.blackMs());
         phase = Phase.PLAYING;
@@ -408,6 +447,19 @@ public final class SalaSession implements AutoCloseable {
         clearDraw();
         clearResult();
     }
+
+    private void finished(ServerEvent.GameOver over) {
+        if (board == null) {
+            return;
+        }
+        gameId = over.gameId();
+        result = ResultText.of(playing, over.result(), over.termination());
+        phase = Phase.FINISHED;
+        banner = "";
+        notice = "";
+        clearDraw();
+    }
+
     private void moved(ServerEvent.Moved moved) {
         if (board == null) {
             return;
@@ -417,16 +469,19 @@ public final class SalaSession implements AutoCloseable {
         incomingOffer = false;
         offerReady = board.sideToMove() != playing;
     }
+
     private void drawOffered(ServerEvent.DrawOffered offered) {
         Objects.requireNonNull(offered);
         incomingOffer = true;
         declined = false;
     }
+
     private void drawDeclined(ServerEvent.DrawDeclined declinedEvent) {
         Objects.requireNonNull(declinedEvent);
         declined = true;
         incomingOffer = false;
     }
+
     private void failed(ServerEvent.Failed failed) {
         switch (failed.code()) {
             case BAD_ALIAS -> {
@@ -458,6 +513,7 @@ public final class SalaSession implements AutoCloseable {
             }
         }
     }
+
     private void signal() {
         SalaSnapshot snap;
         synchronized (gate) {
@@ -472,6 +528,7 @@ public final class SalaSession implements AutoCloseable {
             // La ventana ya no acepta entregas.
         }
     }
+
     private SalaSnapshot snapshot() {
         boolean inGame = phase == Phase.PLAYING && board != null && seat != null;
         String shownNotice = notice.isEmpty() && declined ? "Tablas rechazadas" : notice;
@@ -494,6 +551,7 @@ public final class SalaSession implements AutoCloseable {
                 result,
                 gameId == null ? "" : gameId.toString());
     }
+
     private String statusText() {
         if (!banner.isEmpty()) {
             return banner;
@@ -507,36 +565,69 @@ public final class SalaSession implements AutoCloseable {
             case LOBBY, CONNECTING -> "";
         };
     }
+
     private static String colorName(Color color) {
         return switch (color) {
             case WHITE -> "Blancas";
             case BLACK -> "Negras";
         };
     }
+
     private String joinBody() {
         return pendingAlias + " " + pendingControl.name();
     }
+
     private String offline() {
         return "No se puede conectar a " + config.host() + ":" + config.tcpPort();
     }
+
     private static TimeControl other(TimeControl control) {
         return switch (control) {
             case BLITZ_3_2 -> TimeControl.RAPID_10_0;
             case RAPID_10_0 -> TimeControl.BLITZ_3_2;
         };
     }
+
+    private boolean release(Phase next) {
+        TcpSeat drop;
+        synchronized (gate) {
+            if (disposed || phase != Phase.FINISHED) {
+                return false;
+            }
+            drop = seat;
+            seat = null;
+            board = null;
+            clearDraw();
+            clearResult();
+            notice = "";
+            connectionError = "";
+            welcomeSeen = false;
+            joinSent = false;
+            position = 0;
+            phase = next;
+        }
+        if (drop != null) {
+            drop.close();
+        }
+        signal();
+        return true;
+    }
+
     private void clearDraw() {
         offerReady = false;
         incomingOffer = false;
         declined = false;
     }
+
     private void clearResult() {
         result = "";
         gameId = null;
     }
+
     private static Thread thread(String name, Runnable task) {
         return Thread.ofPlatform().name(name).unstarted(task);
     }
+
     private static void await(ExecutorService executor) {
         try {
             executor.awaitTermination(2, TimeUnit.SECONDS);
@@ -544,6 +635,7 @@ public final class SalaSession implements AutoCloseable {
             Thread.currentThread().interrupt();
         }
     }
+
     @FunctionalInterface
     interface SeatOpener {
         TcpSeat open(Consumer<ServerEvent> events) throws IOException;
