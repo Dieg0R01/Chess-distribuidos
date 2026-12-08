@@ -2,7 +2,7 @@
 <chessServer>
   <bind host="0.0.0.0"/>
   <advertised host=""/>
-  <ports tcp="7000" http="8080"/>
+  <ports tcp="7010" http="8080"/>
   <capacity maxGames="8" maxConnections="40" queuePerControl="32" outboxFrames="64" httpThreads="4"/>
   <timeouts readyMs="30000" joinMs="15000"/>
   <controls>
