@@ -5,3 +5,8 @@ java -jar server/target/chess-server.jar
 
 Cliente/s
 mvn -pl client javafx:run
+
+Ejmplos consulta HTTP
+curl http://127.0.0.1:8086/room
+curl http://127.0.0.1:8086/games
+curl http://127.0.0.1:8086/games/33a3d704-aac7-4684-a35a-9bd72ca58973
