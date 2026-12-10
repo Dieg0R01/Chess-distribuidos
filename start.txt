@@ -1,0 +1,7 @@
+mvn -DskipTests package
+
+Servidor
+java -jar server/target/chess-server.jar
+
+Cliente/s
+mvn -pl client javafx:run
